@@ -221,6 +221,51 @@ func TestTViewFrameQueueKeepsOnlyLatestFrameWithoutBlocking(t *testing.T) {
 
 type runtimeThroughputMsg struct{}
 
+type runtimeInitialSizeModel struct {
+	width  int
+	height int
+}
+
+func (m *runtimeInitialSizeModel) Init() uikit.Cmd { return nil }
+
+func (m *runtimeInitialSizeModel) Update(msg uikit.Msg) (uikit.Model, uikit.Cmd) {
+	if size, ok := msg.(uikit.WindowSizeMsg); ok {
+		m.width = size.Width
+		m.height = size.Height
+	}
+	return m, nil
+}
+
+func (m *runtimeInitialSizeModel) View() string {
+	return fmt.Sprintf("%dx%d", m.width, m.height)
+}
+
+type fixedTViewScreenSize struct {
+	width  int
+	height int
+}
+
+func (s fixedTViewScreenSize) Size() (int, int) { return s.width, s.height }
+
+func TestTViewRuntimeSeedsKnownScreenSizeBeforeFirstView(t *testing.T) {
+	ctx := &AppContext{}
+	model := &runtimeInitialSizeModel{}
+	runtime := &tviewRuntime{root: RootModel{ctx: ctx, current: model}}
+
+	if cmd := runtime.syncInitialScreenSize(fixedTViewScreenSize{width: 137, height: 41}); cmd != nil {
+		t.Fatal("un resize inicial simple no debe producir comandos secundarios")
+	}
+	if ctx.Width != 137 || ctx.Height != 41 {
+		t.Fatalf("AppContext quedó sin geometría inicial: got=%dx%d want=137x41", ctx.Width, ctx.Height)
+	}
+	if model.width != 137 || model.height != 41 {
+		t.Fatalf("la pantalla lógica no recibió el resize inicial: got=%dx%d", model.width, model.height)
+	}
+	if got := runtime.root.View(); got != "137x41" {
+		t.Fatalf("el primer View todavía usa geometría provisional: got=%q want=%q", got, "137x41")
+	}
+}
+
 type runtimeThroughputScreen struct {
 	seen atomic.Int64
 }

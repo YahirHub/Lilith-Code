@@ -111,12 +111,21 @@ func newTViewRuntime(root RootModel, screen tcell.Screen) *tviewRuntime {
 
 func runRootTView(root RootModel, screen tcell.Screen) error {
 	runtime := newTViewRuntime(root, screen)
-	runtime.surface.setView(root.View())
-	runtime.app.EnableMouse(root.wantsMouseCapture())
+	// A caller-supplied screen is already initialized by SetScreen (or by the
+	// Windows wrapper before SetScreen). Seed the logical model from that real
+	// geometry before the first View() is built. Otherwise ChatModel falls back
+	// to its provisional 80x20 viewport for the first physical frame and relies
+	// on a later resize/redraw to repair the layout.
+	var initialSizeCmd uikit.Cmd
+	if screen != nil {
+		initialSizeCmd = runtime.syncInitialScreenSize(screen)
+	}
+	runtime.surface.setView(runtime.root.View())
+	runtime.app.EnableMouse(runtime.root.wantsMouseCapture())
 
 	go runtime.renderLoop()
 	go runtime.modelLoop()
-	runtime.dispatch(root.Init())
+	runtime.dispatch(uikit.Batch(initialSizeCmd, runtime.root.Init()))
 
 	interrupts := make(chan os.Signal, 1)
 	notifyTViewSignals(interrupts)
@@ -132,6 +141,40 @@ func runRootTView(root RootModel, screen tcell.Screen) error {
 	err := runtime.app.Run()
 	runtime.stop()
 	return err
+}
+
+type tviewScreenSizer interface {
+	Size() (width, height int)
+}
+
+// syncInitialScreenSize applies the geometry of an already initialized screen
+// synchronously, before tview paints Lilith's first frame. EventResize and the
+// surface Draw callback remain the source of truth for later size changes.
+func (r *tviewRuntime) syncInitialScreenSize(screen tviewScreenSizer) uikit.Cmd {
+	if r == nil || screen == nil {
+		return nil
+	}
+	width, height := screen.Size()
+	if width <= 0 || height <= 0 {
+		return nil
+	}
+	next, cmd := r.root.Update(uikit.WindowSizeMsg{Width: width, Height: height})
+	r.replaceRoot(next)
+	return cmd
+}
+
+func (r *tviewRuntime) replaceRoot(next uikit.Model) {
+	switch nextRoot := next.(type) {
+	case RootModel:
+		r.root = nextRoot
+	case *RootModel:
+		if nextRoot != nil {
+			r.root = *nextRoot
+		}
+	default:
+		// RootModel is the router and should always remain the top-level model.
+		// Ignore an unexpected replacement rather than losing persistent state.
+	}
 }
 
 func (r *tviewRuntime) stop() {
@@ -279,18 +322,7 @@ func (r *tviewRuntime) modelLoop() {
 			}
 
 			next, cmd := r.root.Update(msg)
-			switch nextRoot := next.(type) {
-			case RootModel:
-				r.root = nextRoot
-			case *RootModel:
-				if nextRoot != nil {
-					r.root = *nextRoot
-				}
-			default:
-				// RootModel is the router and should always remain the top-level
-				// model. Ignore an unexpected replacement rather than losing the
-				// persistent chat state.
-			}
+			r.replaceRoot(next)
 
 			// Start the next stream read/tool/timer before preparing a frame. A slow
 			// terminal must never become backpressure for the provider connection.
