@@ -160,7 +160,9 @@ type Command struct {
 }
 
 // Route is a dynamic slash-command prefix contribution. Prefix must not include
-// the leading '/'. A route with Prefix "skill:" matches /skill:frontend.
+// the leading '/'. A route with Prefix "skill:" matches /skill:frontend and,
+// when no exact /skill command exists, its namespace root /skill with an empty
+// target so suggestion UIs can expose the route before ':' is typed.
 type Route struct {
 	Prefix      string
 	Aliases     []string

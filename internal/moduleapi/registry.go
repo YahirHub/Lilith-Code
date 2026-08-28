@@ -368,16 +368,23 @@ func (r *Registry) FindCommand(name string) (Command, string, bool) {
 }
 
 // MatchRoute resolves a dynamic prefix and returns the route plus target.
+// The namespace root without its trailing colon also resolves when no exact
+// slash command owns that token. This lets UIs surface route suggestions for
+// inputs such as /skill before the user has typed /skill:.
 func (r *Registry) MatchRoute(name string) (Route, string, string, bool) {
 	if r == nil {
 		return Route{}, "", "", false
 	}
 	name = normalizeToken(name)
+	_, _, exactCommand := r.FindCommand(name)
 	for _, item := range r.routes {
 		for _, prefix := range item.prefixes {
 			if strings.HasPrefix(name, prefix) {
 				target := strings.TrimSpace(strings.TrimPrefix(name, prefix))
 				return item.route, item.moduleID, target, true
+			}
+			if !exactCommand && strings.HasSuffix(prefix, ":") && name == strings.TrimSuffix(prefix, ":") {
+				return item.route, item.moduleID, "", true
 			}
 		}
 	}

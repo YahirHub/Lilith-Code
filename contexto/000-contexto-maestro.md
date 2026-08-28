@@ -398,7 +398,7 @@ El entorno de entrega puede usar stubs locales sólo para comprobar la arquitect
 - `EnsureWritable` abre/crea la bóveda antes de solicitar una credencial para guardar; una vez abierta, todas las lecturas y escrituras de esa ejecución reutilizan la misma clave en memoria.
 - El widget SSH permite una vez, durante la sesión, siempre para esa acción/destino en el proyecto o denegar. Los permisos permanentes se administran y eliminan desde `/config > Seguridad > SSH Remoto`.
 - GitZip acepta una carpeta raíz exacta, selección con `include_paths` y omisiones con `exclude_paths`, tanto local como remotamente.
-- La paleta slash prioriza coincidencias exactas, `Tab` agrega un espacio final y las skills tienen tipo/color propio en la paleta y el editor.
+- La paleta slash prioriza coincidencias exactas, `Tab` agrega un espacio final y las skills tienen tipo/color propio en la paleta y el editor. Las raíces de namespaces dinámicos terminados en `:` también se reconocen sin escribir todavía los dos puntos: `/skill` y `/skills` abren el catálogo completo de skills invocables; `/skill:<texto>` continúa filtrándolo por nombre. Un comando exacto con el mismo nombre conserva precedencia sobre la raíz del namespace.
 - Los `connection_id` son identificadores lógicos estables. `EOF`, ausencia de exit status, `broken pipe` y cierres de red disparan recuperación automática del transporte sin obligar al modelo a cerrar y volver a conectar. Las credenciales solicitadas se conservan sólo en memoria para esa conexión y no vuelven a pedirse al reparar. Un comando ya iniciado no se repite automáticamente si su resultado quedó incierto; los builds remotos no tienen timeout artificial cuando no se especifica uno.
 
 ## 120 · Manifiestos Go y catálogo completo de CommandCode

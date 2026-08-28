@@ -31,6 +31,35 @@ func TestRegistryResolvesCommandAliasAndRoute(t *testing.T) {
 	}
 }
 
+func TestRegistryResolvesDynamicRouteNamespaceRootForSuggestions(t *testing.T) {
+	r := NewRegistry([]Definition{{
+		ID: "core.skills", Source: "builtin", API: APIVersion,
+		Routes: []Route{{Prefix: "skills:", Aliases: []string{"skill:"}, Handler: func(Host, string, string) {}}},
+	}}, nil)
+
+	for _, token := range []string{"/skill", "/skills"} {
+		route, id, target, ok := r.MatchRoute(token)
+		if !ok || id != "core.skills" || target != "" || route.Prefix != "skills:" {
+			t.Fatalf("namespace %s no resuelto: route=%+v id=%q target=%q ok=%v", token, route, id, target, ok)
+		}
+	}
+}
+
+func TestRegistryExactCommandWinsOverDynamicRouteNamespaceRoot(t *testing.T) {
+	r := NewRegistry([]Definition{{
+		ID: "core.demo", Source: "builtin", API: APIVersion,
+		Commands: []Command{{Name: "demo", Handler: func(Host, string) {}}},
+		Routes:   []Route{{Prefix: "demo:", Handler: func(Host, string, string) {}}},
+	}}, nil)
+
+	if _, _, _, ok := r.MatchRoute("/demo"); ok {
+		t.Fatal("la raíz del route no debe interceptar un comando exacto con el mismo nombre")
+	}
+	if _, id, target, ok := r.MatchRoute("/demo:status"); !ok || id != "core.demo" || target != "status" {
+		t.Fatalf("el route con target dejó de resolver: id=%q target=%q ok=%v", id, target, ok)
+	}
+}
+
 func TestRegistryDisablesMissingDependency(t *testing.T) {
 	r := NewRegistry([]Definition{{ID: "company.deploy", API: APIVersion, Requires: []string{"core.git"}, Commands: []Command{{Name: "deploy", Handler: func(Host, string) {}}}}}, nil)
 	st := r.Statuses()

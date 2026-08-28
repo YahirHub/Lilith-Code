@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lilith/li/internal/config"
 	"github.com/lilith/li/internal/tui/uikit"
 	tuistyle "github.com/lilith/li/internal/tui/uikit/style"
 )
@@ -38,6 +39,34 @@ func TestPaletteTabCompletesWithTrailingSpace(t *testing.T) {
 	}
 	if m.paletteOpen {
 		t.Fatal("la paleta debe cerrarse al completar el token con espacio")
+	}
+}
+
+func TestSkillNamespaceRootSuggestsFullSkillCatalog(t *testing.T) {
+	m := newInputTestChat(t)
+	settings := config.Defaults()
+	settings.SkillsEnabled = true
+	if err := config.Save(m.ctx.ConfigDir, settings); err != nil {
+		t.Fatalf("guardar settings de prueba: %v", err)
+	}
+
+	for _, query := range []string{"/skill", "/skills"} {
+		rows := m.buildPalette(query)
+		if len(rows) == 0 {
+			t.Fatalf("%s no sugirió ninguna skill", query)
+		}
+		foundEmbedded := false
+		for _, row := range rows {
+			if row.Kind != SlashItemSkill {
+				t.Fatalf("%s mezcló una fila no-skill en el namespace: %+v", query, row)
+			}
+			if row.Name == "frontend-development" || row.Name == "ponytail-development" {
+				foundEmbedded = true
+			}
+		}
+		if !foundEmbedded {
+			t.Fatalf("%s no incluyó una skill embebida conocida: %+v", query, rows)
+		}
 	}
 }
 
@@ -116,6 +145,11 @@ func TestModulesCommandShowsRegistry(t *testing.T) {
 func TestSlashSearchQueryUsesDynamicModuleRouteTarget(t *testing.T) {
 	if got := slashSearchQuery("/skill:Frontend-Development"); got != "frontend-development" {
 		t.Fatalf("query dinámica=%q", got)
+	}
+	for _, root := range []string{"/skill", "/skills"} {
+		if got := slashSearchQuery(root); got != "" {
+			t.Fatalf("la raíz %s debe abrir el catálogo completo de skills, query=%q", root, got)
+		}
 	}
 	if got := slashSearchQuery("/login"); got != "login" {
 		t.Fatalf("query exacta=%q", got)
