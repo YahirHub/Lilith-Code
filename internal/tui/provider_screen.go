@@ -318,6 +318,9 @@ func (m *ProviderScreen) providerCard(index, width int) settingsBlock {
 	}
 	badge := "OPENAI"
 	if p.Bundled {
+		badge = "NATIVO"
+	}
+	if p.Auth == providers.AuthBundled {
 		badge = "INCLUIDO"
 	}
 	description := providerDescription(p, m.ctx.Providers)

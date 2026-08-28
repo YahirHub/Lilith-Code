@@ -34,3 +34,26 @@ func TestProviderContextWindowFallsBackToCatalog(t *testing.T) {
 		t.Fatalf("ventana = %d", got)
 	}
 }
+
+func TestBundledCommandCodeCatalogUsesNativeTransport(t *testing.T) {
+	var found *Provider
+	for _, provider := range BundledProviders() {
+		if provider.ID == "commandcode" {
+			copy := provider
+			found = &copy
+			break
+		}
+	}
+	if found == nil {
+		t.Fatal("Command Code no está en BundledProviders")
+	}
+	if found.Transport != TransportCommandCode || found.Catalog != CatalogCommandCode || found.Auth != AuthAPIKey {
+		t.Fatalf("config Command Code = %#v", *found)
+	}
+	if len(found.Models) != 50 {
+		t.Fatalf("modelos Command Code = %d", len(found.Models))
+	}
+	if got := found.ContextWindow("xai/grok-4.5"); got != 2_000_000 {
+		t.Fatalf("contexto grok-4.5 = %d", got)
+	}
+}

@@ -196,3 +196,47 @@ func TestRefreshConnectedModelsKeepsManualCatalogWhenEndpointIsUnavailable(t *te
 		t.Fatalf("active = %s/%s", got.ActiveProviderID, got.ActiveModelID)
 	}
 }
+
+func TestCommandCodeRefreshUsesProviderCatalogEndpoint(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("COMMANDCODE_API_KEY", "cc-test")
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.URL.Path != "/provider/v1/models" {
+			t.Errorf("ruta = %q", r.URL.Path)
+		}
+		if got := r.Header.Get("Authorization"); got != "" {
+			t.Errorf("el catálogo público no debe recibir Authorization: %q", got)
+		}
+		_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"xai/grok-4.5","name":"Grok 4.5","context_length":2000000},{"id":"future/model","name":"Future Model","context_length":777777}]}`))
+	}))
+	defer server.Close()
+
+	var command Provider
+	for _, provider := range BundledProviders() {
+		if provider.ID == "commandcode" {
+			command = provider
+			break
+		}
+	}
+	command.BaseURL = server.URL
+	cfg := Config{Providers: []Provider{command}}
+	got, report := RefreshConnectedModels(context.Background(), dir, cfg, RefreshOptions{HTTPClient: server.Client()})
+	if requests.Load() != 1 {
+		t.Fatalf("catálogo Command Code hizo %d requests", requests.Load())
+	}
+	if len(report.Errors) != 0 {
+		t.Fatalf("errores = %#v", report.Errors)
+	}
+	if report.Updated["commandcode"] != 2 {
+		t.Fatalf("updated = %#v", report.Updated)
+	}
+	provider := got.FindProvider("commandcode")
+	if provider == nil || len(provider.Models) != 2 {
+		t.Fatalf("catálogo Command Code = %#v", provider)
+	}
+	if provider.Models[1].ID != "future/model" || provider.Models[1].MaxContextTokens != 777777 {
+		t.Fatalf("modelo live = %#v", provider.Models[1])
+	}
+}

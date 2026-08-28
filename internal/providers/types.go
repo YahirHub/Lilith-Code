@@ -20,7 +20,25 @@ const (
 	AuthBundled AuthKind = "bundled" // OpenCode Free (bundled catalog)
 )
 
-// Provider is an OpenAI-compatible endpoint definition.
+// TransportKind selects the wire protocol used by a provider. Empty keeps the
+// OpenAI-compatible transport for backward compatibility with persisted configs.
+type TransportKind string
+
+const (
+	TransportOpenAI      TransportKind = "openai"
+	TransportCommandCode TransportKind = "commandcode"
+)
+
+// CatalogKind selects how a provider model catalog is maintained. Empty/remote
+// uses GET /models; commandcode uses its public /provider/v1/models catalog.
+type CatalogKind string
+
+const (
+	CatalogRemote      CatalogKind = "remote"
+	CatalogCommandCode CatalogKind = "commandcode"
+)
+
+// Provider describes one model provider and its transport/auth behavior.
 type Provider struct {
 	ID                       string            `json:"id"`
 	Name                     string            `json:"name"`
@@ -33,6 +51,8 @@ type Provider struct {
 	APIKeyPrefix             string            `json:"apiKeyPrefix,omitempty"` // default "Bearer "
 	SupportsStructuredOutput bool              `json:"supportsStructuredOutputs,omitempty"`
 	UseNonStreaming          bool              `json:"useNonStreaming,omitempty"`
+	Transport                TransportKind     `json:"transport,omitempty"`
+	Catalog                  CatalogKind       `json:"catalog,omitempty"`
 	Bundled                  bool              `json:"-"`
 }
 

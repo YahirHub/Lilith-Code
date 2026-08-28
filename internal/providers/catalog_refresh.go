@@ -143,8 +143,9 @@ func RefreshConnectedModels(ctx context.Context, dir string, cfg Config, opts Re
 }
 
 // FetchProviderModels discovers one provider's live catalog. OpenAI-compatible
-// providers use GET {baseURL}/models with their configured headers. ChatGPT
-// Codex uses its authenticated account-scoped catalog endpoint.
+// providers use GET {baseURL}/models with their configured headers. Command Code
+// uses its public Provider API catalog while generation stays on /alpha/generate.
+// ChatGPT Codex uses its authenticated account-scoped catalog endpoint.
 func FetchProviderModels(ctx context.Context, dir string, provider Provider, client *http.Client, codexClientVersion string) ([]Model, error) {
 	if client == nil {
 		client = &http.Client{Timeout: defaultCatalogTimeout}
@@ -153,11 +154,22 @@ func FetchProviderModels(ctx context.Context, dir string, provider Provider, cli
 		return fetchCodexModels(ctx, dir, provider, client, codexClientVersion)
 	}
 	endpoint := strings.TrimRight(provider.BaseURL, "/") + "/models"
+	if provider.Catalog == CatalogCommandCode {
+		endpoint = strings.TrimRight(provider.BaseURL, "/") + "/provider/v1/models"
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
-	if err := applyCatalogAuth(req, dir, provider); err != nil {
+	if provider.Catalog == CatalogCommandCode {
+		for key, value := range provider.Headers {
+			req.Header.Set(key, value)
+		}
+		req.Header.Set("Accept", "application/json")
+		if req.Header.Get("User-Agent") == "" {
+			req.Header.Set("User-Agent", "Lilith-Code/model-catalog")
+		}
+	} else if err := applyCatalogAuth(req, dir, provider); err != nil {
 		return nil, err
 	}
 	resp, err := client.Do(req)

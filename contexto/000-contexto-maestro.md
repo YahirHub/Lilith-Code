@@ -28,7 +28,8 @@ cmd/li/                       entrada CLI
 internal/config/              ajustes persistentes
 internal/secrets/             API keys y OAuth
 internal/providers/           proveedores, conexión y catálogos
-internal/providers/openai/    chat completions, Responses/Codex, reasoning y transporte resiliente
+internal/providers/commandcode/ protocolo nativo, credenciales y compatibilidad de Command Code
+internal/providers/openai/    contrato de chat, OpenAI-compatible, Codex, adaptador Command Code y transporte resiliente
 internal/compaction/           auto compactación y resumen iterativo del contexto
 internal/rewind/               checkpoints, restauración de código y forks de workspace
 internal/tui/                 chat y pantallas interactivas
@@ -85,7 +86,7 @@ Persistencia bajo el directorio de configuración:
 Tipos de autenticación:
 
 - `bundled` y `none`: disponibles sin secreto;
-- `api_key`: requiere clave guardada;
+- `api_key`: normalmente requiere clave guardada; Command Code además puede reutilizar `COMMANDCODE_API_KEY` o los auth files locales de Command Code/Pi;
 - `env`: requiere variable de entorno;
 - `oauth`: requiere sesión OAuth.
 
@@ -97,6 +98,8 @@ Si el endpoint de catálogo responde 404, 405 o 501, el proveedor se considera c
 El alta de proveedores personalizados usa campos de una línea con viewport horizontal ligado al cursor. La URL base y la API key aceptan hasta 16,384 runes y el render usa el ancho real de la caja; pegar un endpoint largo nunca debe recortar el valor aunque sólo una sección sea visible en terminales estrechas.
 
 El proveedor OAuth integrado se muestra como **ChatGPT Codex** en onboarding, login, selectores y estado activo; Plus/Pro describe la suscripción requerida, no el nombre visible.
+
+**Command Code** es un provider nativo integrado, no un custom OpenAI-compatible. Usa `POST /alpha/generate`, `threadId` por request y `x-project-slug` derivado del workspace; adapta el stream propio de texto/reasoning/tools al contrato `openai.Chunk`, resuelve credenciales desde Lilith, `COMMANDCODE_API_KEY`, `~/.commandcode/auth.json` o `~/.pi/agent/auth.json`, y mantiene un `x-command-code-version` dinámico/cacheado con fallback offline. El catálogo live usa `GET /provider/v1/models`, se cachea como catálogo bundled y parte de un fallback de 50 IDs enriquecidos desde `internal/models` cuando no hay red.
 
 Los modelos nuevos de proveedores custom se guardan en `providers.json`. Los de proveedores bundled se guardan en `provider-model-cache.json`, por lo que permanecen disponibles tras cambiar de pantalla, reiniciar o perder temporalmente la conexión.
 
@@ -342,6 +345,7 @@ El entorno de entrega puede usar stubs locales sólo para comprobar la arquitect
 - `142-export-import-sesiones-jsonl.md`
 - `143-corregir-layout-inicial-tview.md`
 - `144-sincronizacion-fisica-tcell-frames-fantasma.md`
+- `145-provider-commandcode-nativo.md`
 
 ## 114 · Búsquedas de terminal acotadas y versión 0.2.2
 

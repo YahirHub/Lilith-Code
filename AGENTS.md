@@ -19,7 +19,8 @@ Lilith (`li`) es un agente de programación interactivo para terminal, escrito e
 - `internal/tui/`: router de pantallas, chat, streaming, configuración, proveedores, modelos, historial, Plan/Build/Goal y widgets.
 - `internal/tui/uikit/`: mensajes, comandos, textarea, textinput, viewport, estilos y ANSI propios.
 - `internal/providers/`: configuración de proveedores, conexión, catálogos de modelos y persistencia.
-- `internal/providers/openai/`: transportes OpenAI-compatible, Codex y normalización de reasoning.
+- `internal/providers/commandcode/`: fallback de catálogo, credenciales externas y versión del protocolo nativo Command Code.
+- `internal/providers/openai/`: contrato interno de chat, transportes OpenAI-compatible/Codex, adaptador Command Code y normalización de reasoning.
 - `internal/compaction/`: selección del corte, estimación, resumen iterativo y reconstrucción del contexto activo.
 - `internal/rewind/`: checkpoints de conversación, snapshots de workspace, restauración y forks aislados.
 - `internal/tools/`: herramientas del agente, incluidas shell, archivos, búsqueda, skills, subagentes, OCR e inteligencia de código.
@@ -110,6 +111,8 @@ Lilith (`li`) es un agente de programación interactivo para terminal, escrito e
 
 ### Proveedores y modelos
 
+- Command Code es un provider nativo: no enviarlo por `/chat/completions` ni usar el `/models` OpenAI genérico. Su transport usa `/alpha/generate`; el catálogo live usa `/provider/v1/models` con fallback/cache local y la versión `x-command-code-version` debe resolverse de forma dinámica/cacheada con fallback offline.
+- La credencial Command Code puede venir de `provider-auth.json`, `COMMANDCODE_API_KEY`, `~/.commandcode/auth.json` o `~/.pi/agent/auth.json`; nunca registrar esos valores ni reescribir auth files externos.
 - `/providers` puede mostrar proveedores configurados aunque estén desconectados para permitir iniciar sesión o corregir credenciales.
 - `/models` sólo puede listar proveedores cuya conexión esté disponible:
   - `bundled` y `none`: conectados;

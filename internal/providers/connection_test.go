@@ -70,3 +70,25 @@ func TestChatGPTCodexUsesCompactDisplayName(t *testing.T) {
 	}
 	t.Fatal("no se encontró el proveedor ChatGPT Codex")
 }
+
+func TestCommandCodeConnectionAcceptsEnvironmentCredential(t *testing.T) {
+	t.Setenv("COMMANDCODE_API_KEY", "cc-test")
+	dir := t.TempDir()
+	var command Provider
+	for _, provider := range BundledProviders() {
+		if provider.ID == "commandcode" {
+			command = provider
+			break
+		}
+	}
+	if command.ID == "" {
+		t.Fatal("Command Code no está registrado")
+	}
+	state, err := ConnectionStateFor(dir, command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !state.Connected {
+		t.Fatalf("Command Code debería detectar COMMANDCODE_API_KEY: %s", state.Reason)
+	}
+}

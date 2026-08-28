@@ -10,8 +10,9 @@ import (
 type OnboardingOption int
 
 const (
-	OptionCodex OnboardingOption = iota
-	OptionCustom
+	OptionCustom OnboardingOption = iota
+	OptionCommandCode
+	OptionCodex
 	OptionOpenCodeFree
 )
 
@@ -24,6 +25,7 @@ type onboardingCard struct {
 
 var onboardingCards = []onboardingCard{
 	{"Proveedor personalizado", "Conecta cualquier endpoint OpenAI-compatible con tu API key.", "API KEY", OptionCustom},
+	{"Command Code", "Conecta tu API key o reutiliza el login local de Command Code/Pi.", "NATIVO", OptionCommandCode},
 	{"ChatGPT Codex", "Inicia sesión con tu cuenta ChatGPT Plus/Pro mediante OAuth.", "SUSCRIPCIÓN", OptionCodex},
 	{"Continuar con OpenCode Free", "Usa los modelos gratuitos incluidos sin configurar una API key.", "GRATIS", OptionOpenCodeFree},
 }
@@ -100,6 +102,9 @@ func (m OnboardingModel) Update(msg uikit.Msg) (uikit.Model, uikit.Cmd) {
 		case "3":
 			m.selected = 2
 			return m.choose()
+		case "4":
+			m.selected = 3
+			return m.choose()
 		case "enter":
 			return m.choose()
 		}
@@ -113,6 +118,8 @@ func (m OnboardingModel) choose() (uikit.Model, uikit.Cmd) {
 		return m, switchTo(NewCodexLogin(m.ctx))
 	case OptionCustom:
 		return m, switchTo(NewCustomLogin(m.ctx))
+	case OptionCommandCode:
+		return m, switchTo(NewCommandCodeLogin(m.ctx))
 	case OptionOpenCodeFree:
 		if err := m.ctx.SelectOpenCodeFree(); err != nil {
 			return m, showError(err)
@@ -147,7 +154,7 @@ func (m OnboardingModel) layout() (string, []settingsHit) {
 		c.block(settingsButtonGroup(s, w, settingsButtonSpec{ID: "back", Label: "Volver"}))
 		c.blank()
 	}
-	c.block(settingsFooter(s, "↑↓ navegar · 1-3 elegir · Enter confirmar · clic para abrir · Esc volver"))
+	c.block(settingsFooter(s, "↑↓ navegar · 1-4 elegir · Enter confirmar · clic para abrir · Esc volver"))
 	return c.render(m.ctx.Width)
 }
 
@@ -162,6 +169,8 @@ func onboardingOptionID(option OnboardingOption) string {
 		return "codex"
 	case OptionCustom:
 		return "custom"
+	case OptionCommandCode:
+		return "commandcode"
 	case OptionOpenCodeFree:
 		return "free"
 	default:

@@ -39,8 +39,10 @@ func Upsert(dir string, p UpsertParams) (*Provider, error) {
 		}
 		p.ID = id
 	}
-	if p.ID == OpenCodeFreeID {
-		return nil, fmt.Errorf("El identificador %q está reservado por Lilith.", p.ID)
+	for _, builtIn := range BundledProviders() {
+		if p.ID == builtIn.ID {
+			return nil, fmt.Errorf("El identificador %q está reservado por Lilith.", p.ID)
+		}
 	}
 	baseURL, err := NormalizeBaseURL(p.BaseURL)
 	if err != nil {

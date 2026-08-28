@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/lilith/li/internal/providers/commandcode"
 	"github.com/lilith/li/internal/secrets"
 )
 
@@ -47,7 +48,14 @@ func connectionState(provider Provider, store secrets.Store) ConnectionState {
 	case AuthBundled, AuthNone, "":
 		return ConnectionState{Connected: true}
 	case AuthAPIKey:
-		if strings.TrimSpace(store.APIKeys[provider.ID]) != "" {
+		stored := strings.TrimSpace(store.APIKeys[provider.ID])
+		if provider.Transport == TransportCommandCode || provider.ID == commandcode.ID {
+			if commandcode.ResolveCredential(stored) != "" {
+				return ConnectionState{Connected: true}
+			}
+			return ConnectionState{Reason: "API key no configurada (Lilith, COMMANDCODE_API_KEY o auth de Command Code)"}
+		}
+		if stored != "" {
 			return ConnectionState{Connected: true}
 		}
 		return ConnectionState{Reason: "API key no configurada"}

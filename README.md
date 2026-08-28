@@ -11,7 +11,7 @@ en Linux, macOS, servidores por SSH y Termux.
 ## Funciones principales
 
 - Conversación en terminal con Markdown, razonamiento y ejecución de herramientas.
-- Proveedores personalizados, ChatGPT Codex y modelos gratuitos de OpenCode Free.
+- Command Code nativo, proveedores personalizados, ChatGPT Codex y modelos gratuitos de OpenCode Free.
 - Cambio de modelo sin reiniciar la aplicación.
 - Historial persistente de conversaciones con búsqueda, reanudación y borrado.
 - Agentes y subagentes para dividir tareas grandes o ejecutar trabajo en paralelo.
@@ -54,6 +54,7 @@ en Linux, macOS, servidores por SSH y Termux.
       <strong>Conexión de proveedor</strong>
       <ul>
         <li>Permite conectar un endpoint compatible mediante una API key.</li>
+        <li>Incluye Command Code nativo con API key o login local existente.</li>
         <li>Incluye acceso con una cuenta de ChatGPT Codex.</li>
         <li>Ofrece una ruta gratuita sin necesidad de configurar credenciales.</li>
         <li>Puede manejarse completamente con teclado o mediante clic.</li>

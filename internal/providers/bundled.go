@@ -1,6 +1,10 @@
 package providers
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/lilith/li/internal/providers/commandcode"
+)
 
 // Bundled provider identifiers.
 const (
@@ -40,9 +44,15 @@ var codexModels = []Model{
 
 // BundledProviders returns offline fallback catalogs. Live model discovery is
 // centralized in RefreshConnectedModels so every provider follows the same
-// connection checks, cache and `/models` refresh path. Codex still requires
+// connection checks/cache flow while choosing its provider-specific catalog
+// endpoint. Codex still requires
 // completing `/login` before its models become selectable.
 func BundledProviders() []Provider {
+	commandCodeModels := make([]Model, 0, len(commandcode.ModelIDs))
+	for _, id := range commandcode.ModelIDs {
+		commandCodeModels = append(commandCodeModels, Model{ID: id})
+	}
+	commandCodeModels = Enrich(commandCodeModels)
 	return []Provider{
 		{
 			ID:      OpenCodeFreeID,
@@ -51,6 +61,17 @@ func BundledProviders() []Provider {
 			Auth:    AuthBundled,
 			Bundled: true,
 			Models:  cloneModels(fallbackFreeModels),
+		},
+		{
+			ID:        commandcode.ID,
+			Name:      commandcode.Name,
+			BaseURL:   commandcode.BaseURL,
+			Auth:      AuthAPIKey,
+			APIKeyEnv: commandcode.EnvKey,
+			Transport: TransportCommandCode,
+			Catalog:   CatalogCommandCode,
+			Bundled:   true,
+			Models:    commandCodeModels,
 		},
 		{
 			ID:      ChatGPTCodexID,

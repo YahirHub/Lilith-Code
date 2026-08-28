@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/lilith/li/internal/providers"
+	"github.com/lilith/li/internal/providers/commandcode"
 	"github.com/lilith/li/internal/secrets"
 )
 
@@ -342,8 +343,15 @@ func (c *Client) resolveAPIKey(p providers.Provider) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if k, ok := st.APIKeys[p.ID]; ok && k != "" {
-			return k, nil
+		stored := strings.TrimSpace(st.APIKeys[p.ID])
+		if p.Transport == providers.TransportCommandCode || p.ID == commandcode.ID {
+			if key := commandcode.ResolveCredential(stored); key != "" {
+				return key, nil
+			}
+			return "", fmt.Errorf("No hay credencial para %s. Usa /login, %s o el login de Command Code.", p.Name, commandcode.EnvKey)
+		}
+		if stored != "" {
+			return stored, nil
 		}
 		return "", fmt.Errorf("No hay API key guardada para %s. Usa /login.", p.Name)
 	case providers.AuthOAuth:
@@ -565,6 +573,9 @@ func IsReasoningContentCarryForwardError(err error) bool {
 
 func (c *Client) do(ctx context.Context, req Request, out *countingSink) error {
 	req.Messages = SanitizeMessages(req.Messages)
+	if req.Provider.Transport == providers.TransportCommandCode || req.Provider.ID == commandcode.ID {
+		return c.streamCommandCode(ctx, req, out)
+	}
 	if IsCodexProvider(req.Provider) {
 		return c.streamCodex(ctx, req, out)
 	}
@@ -794,9 +805,12 @@ func snapshotCalls(pending map[int]*ToolCall, order []int) []ToolCall {
 	return calls
 }
 
-// ListModels attempts to discover models exposed by an OpenAI-compatible endpoint.
+// ListModels attempts to discover models exposed by the provider's catalog endpoint.
 func (c *Client) ListModels(ctx context.Context, p providers.Provider) ([]string, error) {
 	endpoint := strings.TrimRight(p.BaseURL, "/") + "/models"
+	if p.Catalog == providers.CatalogCommandCode {
+		endpoint = strings.TrimRight(p.BaseURL, "/") + "/provider/v1/models"
+	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
