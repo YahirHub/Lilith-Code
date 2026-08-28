@@ -63,6 +63,7 @@ Reglas críticas:
 - el pegado se entrega como bloque atómico;
 - la última columna se reserva para la scrollbar;
 - cuando el runtime recibe una pantalla Tcell ya inicializada, su geometría real se aplica al modelo antes del primer `View()`; el primer frame no puede depender de un `EventResize` posterior para corregirse;
+- los cambios de geometría y las transiciones del editor que pueden dejar filas obsoletas (`resize`, paste y Enter) conservan una solicitud de `Tcell.Sync()` hasta después de dibujar el frame lógico corregido; esa solicitud no puede perderse al coalescer frames latest-only;
 - `Style.Width` es ancho de contenido: bordes y padding se suman aparte;
 - el input tiene límite de caracteres independiente de sus ocho filas visibles;
 - el loop que consume mensajes, SSE y timers no espera el dibujo físico de `tview`; publica el frame más reciente en una cola independiente con cadencia limitada;
@@ -340,6 +341,7 @@ El entorno de entrega puede usar stubs locales sólo para comprobar la arquitect
 - `141-perfiles-navegador-y-cookies-json.md`
 - `142-export-import-sesiones-jsonl.md`
 - `143-corregir-layout-inicial-tview.md`
+- `144-sincronizacion-fisica-tcell-frames-fantasma.md`
 
 ## 114 · Búsquedas de terminal acotadas y versión 0.2.2
 

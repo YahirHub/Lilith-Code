@@ -55,6 +55,35 @@ func TestTViewSurfacePreservesSpaceRune(t *testing.T) {
 	}
 }
 
+func TestTViewSurfaceFirstDrawReportsPhysicalGeometry(t *testing.T) {
+	messages := make(chan uikit.Msg, 1)
+	surface := newTViewModelSurface(func(msg uikit.Msg) { messages <- msg })
+	surface.SetRect(0, 0, 137, 41)
+	surface.setView("frame")
+
+	screen := tcell.NewSimulationScreen("UTF-8")
+	if err := screen.Init(); err != nil {
+		t.Fatalf("inicializar pantalla simulada: %v", err)
+	}
+	defer screen.Fini()
+	screen.SetSize(137, 41)
+
+	surface.Draw(screen)
+
+	select {
+	case raw := <-messages:
+		size, ok := raw.(uikit.WindowSizeMsg)
+		if !ok {
+			t.Fatalf("se esperaba WindowSizeMsg, se obtuvo %T", raw)
+		}
+		if size.Width != 137 || size.Height != 41 {
+			t.Fatalf("geometría física inesperada: got=%dx%d want=137x41", size.Width, size.Height)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("el primer Draw no publicó la geometría física")
+	}
+}
+
 func TestTViewSurfaceAcceptsLargeMultilinePaste(t *testing.T) {
 	messages := make(chan uikit.Msg, 1)
 	surface := newTViewModelSurface(func(msg uikit.Msg) { messages <- msg })
@@ -216,6 +245,47 @@ func TestTViewFrameQueueKeepsOnlyLatestFrameWithoutBlocking(t *testing.T) {
 	}
 	if want := fmt.Sprintf("frame-%05d", total-1); frame.view != want {
 		t.Fatalf("se conservó un frame obsoleto: got=%q want=%q", frame.view, want)
+	}
+}
+
+func TestTViewFrameQueuePreservesFullSyncWhenCoalescing(t *testing.T) {
+	queue := newTViewFrameQueue()
+	queue.publish(tviewFrame{view: "resize", forceSync: true})
+	queue.publish(tviewFrame{view: "latest"})
+
+	stopped := make(chan struct{})
+	defer close(stopped)
+	frame, ok := queue.pop(stopped)
+	if !ok {
+		t.Fatal("la cola terminó antes de entregar el frame")
+	}
+	if frame.view != "latest" {
+		t.Fatalf("no se conservó el frame más reciente: got=%q", frame.view)
+	}
+	if !frame.forceSync {
+		t.Fatal("el redraw físico pendiente se perdió al coalescer frames")
+	}
+}
+
+func TestTViewFrameNeedsSyncForGeometryAndEditorTransitions(t *testing.T) {
+	tests := []struct {
+		name string
+		msg  uikit.Msg
+		want bool
+	}{
+		{name: "resize", msg: uikit.WindowSizeMsg{Width: 120, Height: 40}, want: true},
+		{name: "paste", msg: uikit.KeyMsg{Type: uikit.KeyRunes, Runes: []rune("dos\nlíneas"), Paste: true}, want: true},
+		{name: "enter", msg: uikit.KeyMsg{Type: uikit.KeyEnter}, want: true},
+		{name: "rune", msg: uikit.KeyMsg{Type: uikit.KeyRunes, Runes: []rune("x")}, want: false},
+		{name: "runtime", msg: runtimeThroughputMsg{}, want: false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := tviewFrameNeedsSync(test.msg); got != test.want {
+				t.Fatalf("sync inesperado: got=%v want=%v", got, test.want)
+			}
+		})
 	}
 }
 

@@ -31,6 +31,7 @@ const tviewFrameInterval = time.Second / 30
 type tviewFrame struct {
 	view         string
 	captureMouse bool
+	forceSync    bool
 }
 
 // tviewFrameQueue keeps at most one frame waiting for the physical terminal.
@@ -54,6 +55,12 @@ func (q *tviewFrameQueue) publish(frame tviewFrame) {
 		return
 	}
 	q.mu.Lock()
+	if q.hasPending {
+		// A full physical resync must survive latest-only coalescing. Dropping
+		// this bit can leave stale terminal rows behind even though the newer
+		// frame contains the correct logical layout.
+		frame.forceSync = frame.forceSync || q.pending.forceSync
+	}
 	q.pending = frame
 	q.hasPending = true
 	q.mu.Unlock()
@@ -269,6 +276,7 @@ func forwardTViewCtrlC(event *tcell.EventKey) *tcell.EventKey {
 func (r *tviewRuntime) modelLoop() {
 	lastFrame := time.Now()
 	dirty := false
+	forceSync := false
 	frameTimer := time.NewTimer(time.Hour)
 	defer frameTimer.Stop()
 	if !frameTimer.Stop() {
@@ -283,14 +291,17 @@ func (r *tviewRuntime) modelLoop() {
 		r.frames.publish(tviewFrame{
 			view:         r.root.View(),
 			captureMouse: r.root.wantsMouseCapture(),
+			forceSync:    forceSync,
 		})
 		dirty = false
+		forceSync = false
 		lastFrame = time.Now()
 		frameDeadline = nil
 	}
 
-	requestFrame := func() {
+	requestFrame := func(syncPhysical bool) {
 		dirty = true
+		forceSync = forceSync || syncPhysical
 		if frameDeadline != nil {
 			return
 		}
@@ -331,7 +342,7 @@ func (r *tviewRuntime) modelLoop() {
 			// /models or another screen is visible. They do not change that screen,
 			// so repainting it for every hidden token would only waste terminal time.
 			if r.root.chatVisible() || !chatRuntimeMsg(msg) {
-				requestFrame()
+				requestFrame(tviewFrameNeedsSync(msg))
 			}
 			continue
 		}
@@ -359,6 +370,28 @@ func (r *tviewRuntime) renderLoop() {
 			r.app.EnableMouse(frame.captureMouse)
 			r.surface.setView(frame.view)
 		})
+		if frame.forceSync {
+			// Clear()+Show() only updates cells Tcell believes changed. On the
+			// Windows VT backend the first geometry reconciliation can leave old
+			// rows physically visible even though the logical buffer is correct.
+			// Sync() invalidates that physical cache after the corrected frame has
+			// been drawn. The same operation is recommended by Tcell for resize.
+			r.app.Sync()
+		}
+	}
+}
+
+func tviewFrameNeedsSync(msg uikit.Msg) bool {
+	switch msg := msg.(type) {
+	case uikit.WindowSizeMsg:
+		return true
+	case uikit.KeyMsg:
+		// Enter commonly contracts the multiline editor to one row; paste can
+		// expand it by several rows at once. Both were sync boundaries in the
+		// original Windows Tcell renderer and protect against stale rows.
+		return msg.Paste || msg.Type == uikit.KeyEnter
+	default:
+		return false
 	}
 }
 
