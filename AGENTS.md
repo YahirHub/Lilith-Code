@@ -43,6 +43,7 @@ Lilith (`li`) es un agente de programación interactivo para terminal, escrito e
 - No bloquear el bucle de render con llamadas de red o procesos largos: usar `uikit.Cmd`.
 - El bucle de estado/streaming nunca debe esperar a `tview.QueueUpdateDraw`: el render físico corre en una cola latest-only independiente y limitada por frecuencia.
 - `ChatModel` contiene atomics y estado concurrente: debe construirse, almacenarse y pasarse siempre como `*ChatModel`. `NewChat` devuelve puntero; no reintroducir retornos, parámetros o asignaciones por valor que copien el modelo.
+- El guidance adaptativo para errores de tool debe seguir basado en comportamiento observado y aislado por `provider + model`. Un modelo limpio no recibe bloques extra; las reglas temporales viven en runtime state, no en el system prompt cacheable, y se retiran gradualmente tras operaciones correctas. No usar listas de modelos "débiles" ni persistir este estado entre conversaciones.
 - No concatenar ni dividir el transcript completo por cada delta. Mantener el historial estable en segmentos de líneas y reconstruir únicamente la cola mutable del turno.
 
 ### Inteligencia de código

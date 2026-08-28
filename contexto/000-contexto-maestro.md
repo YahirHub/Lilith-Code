@@ -71,6 +71,7 @@ Reglas críticas:
 - el transcript conserva el historial estable como segmentos de líneas y sólo vuelve a procesar la cola mutable, evitando trabajo proporcional a toda la conversación por cada token;
 - Return recibido como `Ctrl+M` por ciertos PTY/SSH se normaliza a Enter, por lo que enviar no depende de cómo el terminal codifique CR;
 - una petición de proveedor nunca bloquea el loop de teclado: conexión, streaming, reintentos y watchdog corren fuera del estado TUI.
+- el guidance extra para modelos que fallan con tools es adaptativo por comportamiento y se aísla por `provider + model`: un modelo limpio recibe cero reglas adicionales y no crea estado; los fallos de argumentos/workflow/shell/tool selection activan sólo reglas temporales dentro de `<lilith_runtime_state>`, nunca reescriben el system prompt cacheable, y tres operaciones correctas consecutivas reducen un nivel hasta retirarlas. El estado no se persiste y se limpia al cambiar/limpiar la conversación.
 - `Ctrl+C` vacía el borrador visible y cierra su paleta sin cancelar el turno activo ni tocar la cola; `Esc` sigue siendo la interrupción de la tarea.
 
 ## 5. Proveedores, autenticación y catálogos

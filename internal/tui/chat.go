@@ -162,10 +162,11 @@ type ChatModel struct {
 	// los proveedores pueden reutilizar mediante prompt caching. Antes Lilith
 	// reconstruía/reemplazaba el set en cada prompt, invalidando esa caché aun
 	// cuando el historial anterior era idéntico.
-	buildToolCache []string
-	planToolCache  []string
-	pendingCall    []openai.ToolCall
-	toolFallback   string
+	buildToolCache  []string
+	planToolCache   []string
+	pendingCall     []openai.ToolCall
+	toolFallback    string
+	guidanceByModel map[string]*adaptiveGuidanceState
 
 	// Persistencia de la conversación (historial por proyecto).
 	store     *session.Store
@@ -360,6 +361,7 @@ type chatStreamMsg struct {
 // toolResultsMsg carries the outcome of a batch of tool calls.
 type toolResultsMsg struct {
 	turnID         uint64
+	calls          []openai.ToolCall
 	results        []openai.Message
 	materialized   []string
 	compactCallIDs []string
@@ -1786,6 +1788,7 @@ func (m *ChatModel) Clear() {
 	m.planToolCache = nil
 	m.pendingCall = nil
 	m.toolFallback = ""
+	m.guidanceByModel = nil
 	m.livePanels = nil
 	m.panelByCall = nil
 	m.cmdPanels = nil
@@ -3154,6 +3157,17 @@ func (m *ChatModel) Update(msg uikit.Msg) (uikit.Model, uikit.Cmd) {
 		if v.recoverCreate {
 			m.enableCreateTool()
 		}
+		callsByID := make(map[string]openai.ToolCall, len(v.calls))
+		for _, call := range v.calls {
+			callsByID[call.ID] = call
+		}
+		for _, result := range v.results {
+			if call, ok := callsByID[result.ToolCallID]; ok {
+				m.observeAdaptiveToolUse(result.Name, call.Function.Arguments, result.Content)
+			} else {
+				m.observeAdaptiveToolResult(result.Name, result.Content)
+			}
+		}
 		m.appendHistory(v.results...)
 		m.toolFallback = summarizeToolResults(v.results)
 		if v.todoChanged {
@@ -3974,7 +3988,7 @@ func (m *ChatModel) runTools(calls []openai.ToolCall, assistantText string) uiki
 				for _, call := range calls {
 					results = append(results, toolMessage(call, "error: plan_exit debe ser la única acción final, sin texto ni otras herramientas en la misma respuesta."))
 				}
-				return toolResultsMsg{turnID: turnID, results: results}
+				return toolResultsMsg{turnID: turnID, calls: append([]openai.ToolCall(nil), calls...), results: results}
 			}
 		}
 	}
@@ -4026,7 +4040,7 @@ func (m *ChatModel) runTools(calls []openai.ToolCall, assistantText string) uiki
 			if runCtx == nil || runCtx.Err() != nil {
 				return toolResultsMsg{turnID: turnID, err: context.Canceled}
 			}
-			return toolResultsMsg{turnID: turnID, results: results}
+			return toolResultsMsg{turnID: turnID, calls: append([]openai.ToolCall(nil), calls...), results: results}
 		}
 
 		compactCallIDs := make([]string, 0, 1)
@@ -4077,7 +4091,7 @@ func (m *ChatModel) runTools(calls []openai.ToolCall, assistantText string) uiki
 			results = append(results, toolMessage(c, out))
 		}
 		return toolResultsMsg{
-			turnID: turnID, results: results, materialized: materialized, compactCallIDs: compactCallIDs,
+			turnID: turnID, calls: append([]openai.ToolCall(nil), calls...), results: results, materialized: materialized, compactCallIDs: compactCallIDs,
 			recoverEditors: recoverEditors, recoverCreate: recoverCreate,
 			todoChanged:   m.todoRevision() != startTodoRevision,
 			planQuestion:  planQuestion,
@@ -4232,6 +4246,7 @@ func (m *ChatModel) interceptExistingCreateCall(call openai.ToolCall) (uikit.Cmd
 	default:
 		m.switchCreateToolToEditors()
 	}
+	m.observeAdaptiveToolUse(call.Function.Name, call.Function.Arguments, result)
 	m.toolFallback = result
 	m.thinking = false
 	m.responding = false

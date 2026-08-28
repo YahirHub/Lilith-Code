@@ -25,7 +25,7 @@ func (m *ChatModel) prepareRequestMessages(mode planstate.Mode) []openai.Message
 	history := compactHistoryForRequest(m.history)
 	bundle := m.instructionBundle()
 	conditional := bundle.ConditionalPrompt(instructionPathsFromHistory(history, m.project))
-	runtime := strings.TrimSpace(m.todoBlockForMode(mode) + m.promptModeBlock(mode) + m.goalPromptBlock() + conditional)
+	runtime := strings.TrimSpace(m.todoBlockForMode(mode) + m.promptModeBlock(mode) + m.goalPromptBlock() + m.adaptiveGuidanceBlock() + conditional)
 	if runtime != "" {
 		history = appendRuntimeState(history, runtime)
 	}
