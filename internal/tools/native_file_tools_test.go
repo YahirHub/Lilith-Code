@@ -62,42 +62,24 @@ func TestAtomicCreateDoesNotClobberExistingDestination(t *testing.T) {
 	assertNoWriteTemps(t, root)
 }
 
-func TestWriteFileRequiresExplicitOverwrite(t *testing.T) {
+func TestWriteFileOverwritesExistingByDefault(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "report.md")
 	if err := os.WriteFile(path, []byte("old"), 0o640); err != nil {
 		t.Fatal(err)
 	}
 	out, err := Execute(context.Background(), "write_file", map[string]any{
-		"path": "report.md", "content": "new",
-	}, Env{Root: root})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasPrefix(out, "OVERWRITE_REQUIRED:") {
-		t.Fatalf("unexpected result: %q", out)
-	}
-	data, _ := os.ReadFile(path)
-	if string(data) != "old" {
-		t.Fatalf("existing file changed without overwrite=true: %q", data)
-	}
-
-	oldSum := sha256.Sum256(data)
-	out, err = Execute(context.Background(), "write_file", map[string]any{
-		"path":            "report.md",
-		"overwrite":       true,
-		"expected_sha256": hex.EncodeToString(oldSum[:]),
-		"content":         "new\n",
+		"path": "report.md", "content": "new\n",
 	}, Env{Root: root})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.HasPrefix(out, "replaced report.md") {
-		t.Fatalf("unexpected overwrite result: %q", out)
+		t.Fatalf("unexpected replacement result: %q", out)
 	}
-	data, _ = os.ReadFile(path)
+	data, _ := os.ReadFile(path)
 	if string(data) != "new\n" {
-		t.Fatalf("overwrite failed: %q", data)
+		t.Fatalf("write_file did not replace existing content: %q", data)
 	}
 	if runtime.GOOS != "windows" {
 		info, err := os.Stat(path)
@@ -118,7 +100,7 @@ func TestWriteFileRejectsStaleExpectedSHA(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := Execute(context.Background(), "write_file", map[string]any{
-		"path": "report.md", "overwrite": true,
+		"path":            "report.md",
 		"expected_sha256": strings.Repeat("0", 64),
 		"content":         "replacement",
 	}, Env{Root: root})
@@ -204,7 +186,7 @@ func TestCanceledWriteLeavesExistingFileUntouched(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, err := Execute(ctx, "write_file", map[string]any{
-		"path": "a.txt", "overwrite": true, "content": strings.Repeat("x", 1<<20),
+		"path": "a.txt", "content": strings.Repeat("x", 1<<20),
 	}, Env{Root: root})
 	if err == nil || err != context.Canceled {
 		t.Fatalf("expected context cancellation, got %v", err)
@@ -214,6 +196,20 @@ func TestCanceledWriteLeavesExistingFileUntouched(t *testing.T) {
 		t.Fatalf("canceled write changed destination: %q", data)
 	}
 	assertNoWriteTemps(t, root)
+}
+
+func TestWriteFileSchemaDoesNotRequireOverwriteFlag(t *testing.T) {
+	schemas := Schemas([]string{"write_file"})
+	if len(schemas) != 1 {
+		t.Fatal("missing write_file schema")
+	}
+	data, err := json.Marshal(schemas[0].Function.Parameters)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), `"overwrite"`) {
+		t.Fatalf("write_file schema still advertises overwrite: %s", data)
+	}
 }
 
 func TestNativeWriterSchemasAdvertisePathBeforeContent(t *testing.T) {

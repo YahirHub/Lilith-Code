@@ -123,7 +123,7 @@ func InterceptLegacyWrite(root, toolName, rel string) (string, error) {
 		return "", err
 	}
 	if exists {
-		return result + " The ambiguous legacy write call was blocked before writing any bytes. Use write_file with overwrite=true only for an intentional full replacement.", nil
+		return result + " The ambiguous legacy write call was blocked before writing any bytes. Use write_file for an intentional full replacement.", nil
 	}
 	return fmt.Sprintf("USE_CREATE_FILE: %s does not exist. Use create_file for a guaranteed-new target or write_file for complete generated content; the ambiguous legacy tool `write` is not executable in Lilith.", path), nil
 }

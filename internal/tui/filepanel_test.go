@@ -133,7 +133,7 @@ func TestFilePanelAcceptsStringifiedMultiEdits(t *testing.T) {
 	}
 }
 
-func TestFilePanelRendersAppendFileAndOverwriteSkip(t *testing.T) {
+func TestFilePanelRendersAppendFileAndWriteCompletion(t *testing.T) {
 	if !IsFileTool("append_file") {
 		t.Fatal("append_file must render as a file panel")
 	}
@@ -142,9 +142,9 @@ func TestFilePanelRendersAppendFileAndOverwriteSkip(t *testing.T) {
 	if p.Path != "report.md" || !strings.Contains(p.Content, "section") {
 		t.Fatalf("append panel did not parse streamed content: %+v", p)
 	}
-	p.Finish("OVERWRITE_REQUIRED: report.md already exists")
-	if !p.Skipped || p.Failed {
-		t.Fatalf("overwrite requirement should be a skipped panel: %+v", p)
+	p.Finish("replaced report.md\nbytes_written: 20\natomic: yes")
+	if p.Skipped || p.Failed || !p.Done {
+		t.Fatalf("write completion should not be marked skipped: %+v", p)
 	}
 }
 

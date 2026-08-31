@@ -58,6 +58,15 @@ func main() {
 		},
 	})
 	if err := root.Execute(); err != nil {
+		if !logx.IsReported(err) {
+			if dir, dirErr := config.Dir(); dirErr == nil {
+				_, _ = logx.RecordError(dir, logx.ErrorReport{
+					Component: "cli",
+					Operation: "execute",
+					Err:       err,
+				})
+			}
+		}
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

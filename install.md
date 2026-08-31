@@ -310,7 +310,7 @@ Límites actuales:
 
 - `write_file`: hasta 1 MiB por llamada;
 - `append_file`: hasta 1 MiB por sección y 64 MiB para el archivo final;
-- reemplazar un archivo existente requiere `overwrite=true`;
+- `write_file` reemplaza directamente un archivo existente; no requiere una bandera de overwrite;
 - `expected_sha256` permite detectar cambios ocurridos desde la lectura previa;
 - `str_replace` exige `path` más un par completo `old`/`new`, o un `edits[]` no vacío;
 - los alias compatibles `old_string`/`new_string`, `oldText`/`newText` y variantes equivalentes se normalizan sin perder la vista previa;
@@ -380,3 +380,22 @@ Windows de `internal/tools`, `internal/shell`, `internal/subagents` e
 La ejecución real de Windows PowerShell 5.1, CMD y del runtime `.exe` no puede
 reproducirse en Ubuntu, por lo que los cambios dependientes de esas rutas deben
 validarse además localmente con `scripts/test.cmd` en Windows.
+
+## Diagnóstico de errores
+
+Lilith crea un archivo JSON independiente por cada error terminal que alcanza el
+runtime (proveedor, tool, TUI o CLI) dentro de `~/.li/errors/`. En Windows la
+ruta equivalente es `%USERPROFILE%\.li\errors`. Los nombres incluyen una marca
+de tiempo UTC para poder ordenar y compartir exactamente el fallo relevante.
+
+Estos archivos están diseñados para depuración sin copiar el contenido privado de
+las APIs: no persisten prompts, respuestas del modelo, cuerpos HTTP, API keys ni
+valores de argumentos de tools. Cuando existe JSON sólo se guarda su estructura:
+claves, tipos, longitud de strings/arrays, tamaño en bytes y, si quedó truncado,
+balance de objetos/arrays, estado de strings y claves alcanzadas.
+
+Para Command Code el diagnóstico añade el conteo y la secuencia reciente de tipos
+de eventos (`tool-input-start`, `tool-input-delta`, `tool-input-end`, `tool-call`,
+`finish-step`, etc.) y una inspección estructural separada de los argumentos
+streamed/finales de cada tool. Esto permite distinguir un JSON realmente truncado
+de una pérdida de argumentos dentro de Lilith sin guardar el HTML/código generado.

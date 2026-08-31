@@ -56,7 +56,7 @@ func TestAdaptiveGuidanceIsScopedByProviderAndModel(t *testing.T) {
 	m.turnProvider = "commandcode"
 	m.turnModel = "minimax/free"
 	m.observeAdaptiveToolResult("create_file", "FILE_EXISTS: index.html already exists")
-	if got := m.adaptiveGuidanceBlock(); !strings.Contains(got, "FILE_EXISTS/OVERWRITE_REQUIRED") {
+	if got := m.adaptiveGuidanceBlock(); !strings.Contains(got, "FILE_EXISTS is a create_file redirect") {
 		t.Fatalf("weak model guidance missing: %q", got)
 	}
 
@@ -74,7 +74,7 @@ func TestAdaptiveGuidanceIsScopedByProviderAndModel(t *testing.T) {
 
 	m.turnProvider = "commandcode"
 	m.turnModel = "minimax/free"
-	if got := m.adaptiveGuidanceBlock(); !strings.Contains(got, "FILE_EXISTS/OVERWRITE_REQUIRED") {
+	if got := m.adaptiveGuidanceBlock(); !strings.Contains(got, "FILE_EXISTS is a create_file redirect") {
 		t.Fatalf("original provider/model state was not retained: %q", got)
 	}
 }

@@ -16,7 +16,6 @@ type writeFileParameters struct {
 
 type writeFileProperties struct {
 	Path           map[string]any `json:"path"`
-	Overwrite      map[string]any `json:"overwrite"`
 	ExpectedSHA256 map[string]any `json:"expected_sha256"`
 	Content        map[string]any `json:"content"`
 }
@@ -28,10 +27,6 @@ func newWriteFileParameters() writeFileParameters {
 			Path: map[string]any{
 				"type":        "string",
 				"description": "Target path. Emit this argument first so Lilith can inspect the destination before a large content body is streamed.",
-			},
-			Overwrite: map[string]any{
-				"type":        "boolean",
-				"description": "Required as true to replace an existing file. Omit or false when the target must be new.",
 			},
 			ExpectedSHA256: map[string]any{
 				"type":        "string",
@@ -84,39 +79,15 @@ func newAppendFileParameters() appendFileParameters {
 	}
 }
 
-// PreflightWriteFile lets the streaming TUI stop a full-file payload before
-// the model emits its body when the destination exists but overwrite was not
-// explicitly authorized.
-func PreflightWriteFile(root, rel string, overwrite bool) (result string, blocked bool, err error) {
-	full, err := resolve(root, rel)
-	if err != nil {
-		return "", false, err
-	}
-	if overwrite {
-		return "", false, nil
-	}
-	inspection, err := inspectFile(full, true)
-	if err != nil {
-		return "", false, err
-	}
-	if !inspection.Exists {
-		return "", false, nil
-	}
-	return fmt.Sprintf(
-		"OVERWRITE_REQUIRED: %s already exists (%d bytes, sha256 %s). Retry write_file with overwrite=true only if replacing the whole file is intentional; otherwise use str_replace/apply_diff.",
-		rel, inspection.Size, inspection.SHA256,
-	), true, nil
-}
-
 func init() {
 	register(Definition{
 		Name: "write_file",
-		Description: "Write complete file content directly through Lilith without a shell. Each call accepts at most 1,048,576 bytes (1 MiB); larger documents must be assembled with append_file. The operation uses a temporary file, verifies the exact byte count and SHA-256, then atomically replaces the destination. " +
-			"New files are allowed by default. Replacing an existing file requires `overwrite: true`; use optional `expected_sha256` to reject a destination whose observed content changed since it was read. " +
+		Description: "Write complete file content directly through Lilith without a shell. Each call accepts at most 1,048,576 bytes (1 MiB); larger documents must be assembled with append_file. The operation uses a temporary file, verifies the exact byte count and SHA-256, then atomically creates or replaces the destination. " +
+			"If the target already exists, write_file overwrites it by default. Use optional `expected_sha256` when the caller wants optimistic concurrency protection against a file that changed since it was read. " +
 			"Use this for generated reports or intentional full-file regeneration, not for small source edits where str_replace/apply_diff is safer.",
 		PromptSnippet: "Atomically create or intentionally replace a complete file without shell redirection",
 		PromptGuidelines: []string{
-			"Use write_file for complete generated documents up to 1 MiB per call and intentional full-file regeneration. Existing targets require overwrite=true; prefer expected_sha256 when replacing content you previously inspected. For larger documents, write the first complete section and continue with append_file.",
+			"Use write_file for complete generated documents up to 1 MiB per call and intentional full-file regeneration. Existing targets are replaced directly; use expected_sha256 when you need to reject a replacement if the file changed since you inspected it. For larger documents, write the first complete section and continue with append_file.",
 			"Never create long files with shell heredocs, printf, PowerShell here-strings or base64. Pass the content directly to write_file, or build it section-by-section with append_file.",
 		},
 		Mutating:   true,
@@ -135,40 +106,36 @@ func init() {
 			mu.Lock()
 			defer mu.Unlock()
 
-			needHash := !boolArg(args, "overwrite") || strings.TrimSpace(str(args, "expected_sha256")) != ""
-			inspection, err := inspectFile(full, needHash)
+			expectedSHA := strings.TrimSpace(str(args, "expected_sha256"))
+			inspection, err := inspectFile(full, expectedSHA != "")
 			if err != nil {
 				return "", err
 			}
 			exists := inspection.Exists
-			if exists && !boolArg(args, "overwrite") {
-				return fmt.Sprintf(
-					"OVERWRITE_REQUIRED: %s already exists (%d bytes, sha256 %s). Retry write_file with overwrite=true only if replacing the whole file is intentional; otherwise use str_replace/apply_diff.",
-					rel, inspection.Size, inspection.SHA256,
-				), nil
-			}
 			if exists {
-				if err := validateExpectedSHAValue(str(args, "expected_sha256"), inspection.SHA256, rel); err != nil {
+				if err := validateExpectedSHAValue(expectedSHA, inspection.SHA256, rel); err != nil {
 					return "", err
 				}
-			} else if strings.TrimSpace(str(args, "expected_sha256")) != "" {
+			} else if expectedSHA != "" {
 				return "", fmt.Errorf("FILE_CHANGED: %s does not exist, but expected_sha256 was supplied. Re-read the path before writing", rel)
 			}
+
 			var report fileWriteReport
 			if exists {
 				report, err = atomicWriteFile(ctx, full, content, 0o644)
 			} else {
 				report, err = atomicCreateFile(ctx, full, content, 0o644)
-			}
-			if err != nil {
-				if !exists && errors.Is(err, os.ErrExist) {
-					if boolArg(args, "overwrite") {
-						return "", fmt.Errorf("FILE_CHANGED: %s appeared while write_file was preparing the new file. Re-read the path before deciding whether to overwrite it", rel)
-					}
-					if result, blocked, preflightErr := PreflightWriteFile(env.Root, rel, false); preflightErr == nil && blocked {
-						return result, nil
+				if errors.Is(err, os.ErrExist) && expectedSHA == "" {
+					// The destination appeared after inspection. write_file is replacement
+					// semantics, so retry atomically as an overwrite rather than asking
+					// the model for a second confirmation.
+					report, err = atomicWriteFile(ctx, full, content, 0o644)
+					if err == nil {
+						exists = true
 					}
 				}
+			}
+			if err != nil {
 				return "", err
 			}
 			action := "created"

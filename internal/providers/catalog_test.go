@@ -35,6 +35,19 @@ func TestProviderContextWindowFallsBackToCatalog(t *testing.T) {
 	}
 }
 
+func TestEnrichAppliesMiMoCommandCodeOutputLimit(t *testing.T) {
+	out := Enrich([]Model{{ID: "xiaomi/mimo-v2.5-pro", MaxContextTokens: 1_000_000}})
+	if len(out) != 1 {
+		t.Fatalf("modelos = %d", len(out))
+	}
+	if out[0].MaxContextTokens != 1_000_000 {
+		t.Fatalf("contexto MiMo = %d", out[0].MaxContextTokens)
+	}
+	if out[0].MaxOutputTokens != 131_072 {
+		t.Fatalf("salida MiMo = %d, se esperaba 131072", out[0].MaxOutputTokens)
+	}
+}
+
 func TestBundledCommandCodeCatalogUsesNativeTransport(t *testing.T) {
 	var found *Provider
 	for _, provider := range BundledProviders() {

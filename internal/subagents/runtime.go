@@ -725,6 +725,7 @@ func executeToolCalls(ctx context.Context, cfg Config, taskID string, req tools.
 		args := map[string]any{}
 		if strings.TrimSpace(call.Function.Arguments) != "" {
 			if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil {
+				tools.RecordArgumentDecodeError(env.ConfigDir, call.Function.Name, call.Function.Arguments, err)
 				out := "error: invalid JSON arguments: " + err.Error()
 				emitTool(cfg, EventToolStarted, taskID, req, model, depth, call, "")
 				emitTool(cfg, EventToolFinished, taskID, req, model, depth, call, out)

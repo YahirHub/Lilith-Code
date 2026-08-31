@@ -27,6 +27,7 @@ import (
 	"github.com/lilith/li/internal/hooks"
 	"github.com/lilith/li/internal/interaction"
 	"github.com/lilith/li/internal/knowledge"
+	"github.com/lilith/li/internal/logx"
 	"github.com/lilith/li/internal/mcp"
 	planstate "github.com/lilith/li/internal/plan"
 	"github.com/lilith/li/internal/providers/openai"
@@ -1743,6 +1744,18 @@ func (m *ChatModel) AddSystem(text string) {
 }
 
 func (m *ChatModel) AddError(text string) {
+	m.addErrorWithCause(text, nil)
+}
+
+func (m *ChatModel) addErrorWithCause(text string, cause error) {
+	if m != nil && m.ctx != nil && strings.TrimSpace(m.ctx.ConfigDir) != "" && !logx.IsReported(cause) {
+		_, _ = logx.RecordError(m.ctx.ConfigDir, logx.ErrorReport{
+			Component: "tui",
+			Operation: "user-visible-error",
+			Err:       cause,
+			Message:   text,
+		})
+	}
 	m.messages = append(m.messages, ChatMessage{Kind: MsgError, Content: text, Time: time.Now()})
 	m.refreshTranscript(true)
 }
@@ -2897,7 +2910,7 @@ func (m *ChatModel) Update(msg uikit.Msg) (uikit.Model, uikit.Cmd) {
 			m.assistantActive = -1
 			m.interruptGoalOnFailure()
 			m.endTurn()
-			m.AddError("Error del proveedor: " + v.err.Error())
+			m.addErrorWithCause("Error del proveedor: "+v.err.Error(), v.err)
 			m.persist()
 			// A message typed while the failed request was active is steering for
 			// the next safe boundary. An error is also a boundary: consume the
@@ -3181,7 +3194,6 @@ func (m *ChatModel) Update(msg uikit.Msg) (uikit.Model, uikit.Cmd) {
 			}
 			if p := m.panelByCall[r.ToolCallID]; p != nil {
 				if isCreateFileTool(p.Tool) && (strings.HasPrefix(strings.TrimSpace(r.Content), "FILE_EXISTS:") ||
-					strings.HasPrefix(strings.TrimSpace(r.Content), "OVERWRITE_REQUIRED:") ||
 					strings.HasPrefix(strings.TrimSpace(r.Content), "USE_CREATE_FILE:") ||
 					strings.HasPrefix(strings.TrimSpace(r.Content), "WRITE_BLOCKED:")) {
 					// The body was never applied; do not keep hundreds of rejected
@@ -4025,6 +4037,7 @@ func (m *ChatModel) runTools(calls []openai.ToolCall, assistantText string) uiki
 					args := map[string]any{}
 					if strings.TrimSpace(call.Function.Arguments) != "" {
 						if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil {
+							tools.RecordArgumentDecodeError(env.ConfigDir, call.Function.Name, call.Function.Arguments, err)
 							results[i] = toolMessage(call, "error: argumentos JSON inválidos: "+err.Error())
 							return
 						}
@@ -4055,6 +4068,7 @@ func (m *ChatModel) runTools(calls []openai.ToolCall, assistantText string) uiki
 			args := map[string]any{}
 			if strings.TrimSpace(c.Function.Arguments) != "" {
 				if err := json.Unmarshal([]byte(c.Function.Arguments), &args); err != nil {
+					tools.RecordArgumentDecodeError(env.ConfigDir, c.Function.Name, c.Function.Arguments, err)
 					results = append(results, toolMessage(c, "error: argumentos JSON inválidos: "+err.Error()))
 					continue
 				}
@@ -4067,15 +4081,12 @@ func (m *ChatModel) runTools(calls []openai.ToolCall, assistantText string) uiki
 			} else if isPlanExitToolName(c.Function.Name) {
 				planCompleted = true
 			} else if isCreateFileTool(c.Function.Name) &&
-				(strings.HasPrefix(out, "FILE_EXISTS:") || strings.HasPrefix(out, "OVERWRITE_REQUIRED:") || strings.HasPrefix(out, "USE_CREATE_FILE:") || strings.HasPrefix(out, "WRITE_BLOCKED:")) {
+				(strings.HasPrefix(out, "FILE_EXISTS:") || strings.HasPrefix(out, "USE_CREATE_FILE:") || strings.HasPrefix(out, "WRITE_BLOCKED:")) {
 				// The file was never written. Keep the visible panel, but compact the
 				// rejected full-file payload before the next API request so thousands
 				// of useless generated tokens are not re-sent on every continuation.
 				compactCallIDs = append(compactCallIDs, c.ID)
 				switch {
-				case strings.HasPrefix(out, "OVERWRITE_REQUIRED:"):
-					// Keep write_file active so the model can explicitly confirm
-					// overwrite=true or choose a targeted editor.
 				case strings.HasPrefix(out, "USE_CREATE_FILE:"):
 					recoverCreate = true
 				case strings.HasPrefix(out, "WRITE_BLOCKED:"):
@@ -4157,25 +4168,9 @@ func preflightStreamingCreateCall(root string, call openai.ToolCall) (openai.Too
 	}
 
 	if name == "write_file" {
-		overwrite, overwriteComplete := completeJSONBool(call.Function.Arguments, "overwrite")
-		if !overwriteComplete {
-			// The schema advertises overwrite before content. If content has already
-			// started without it, treat omission as false and stop the payload early.
-			if _, contentStarted := partialJSONString(call.Function.Arguments, "content"); !contentStarted {
-				return call, "", false
-			}
-			overwrite = false
-		}
-		result, blocked, err := tools.PreflightWriteFile(root, path, overwrite)
-		if err != nil || !blocked {
-			return call, "", false
-		}
-		compactArgs, err := json.Marshal(map[string]any{"path": path, "overwrite": overwrite, "content": ""})
-		if err != nil {
-			return call, "", false
-		}
-		call.Function.Arguments = string(compactArgs)
-		return call, result, true
+		// write_file has replacement semantics: an existing destination is not a
+		// reason to cut the provider stream or ask for a second confirmation.
+		return call, "", false
 	}
 
 	// create_file remains valid only for a genuinely new path.
@@ -4235,9 +4230,6 @@ func (m *ChatModel) interceptExistingCreateCall(call openai.ToolCall) (uikit.Cmd
 	}
 
 	switch {
-	case strings.HasPrefix(result, "OVERWRITE_REQUIRED:"):
-		// write_file stays active; the next model call must make the explicit
-		// overwrite decision or choose str_replace/apply_diff.
 	case strings.HasPrefix(result, "USE_CREATE_FILE:"):
 		m.enableCreateTool()
 	case strings.HasPrefix(result, "WRITE_BLOCKED:"):
@@ -4861,9 +4853,9 @@ func systemPrompt(activeTools []string, skillsBlock, agentsBlock, todoBlock, mod
 		"When exact platform, tool, version, quoting or command syntax is uncertain, use local Knowledge tools before answering or executing; never replace missing evidence with a plausible guess. Knowledge supplies references, while Agent Skills remain separate workflows.",
 		"Never write partial files or placeholders such as `...`, `// rest of code`, `TODO: fill in`, or equivalent; changes must leave real files usable as-is.",
 		"For existing source files, prefer str_replace for precise replacements or apply_diff for unified patches. For str_replace, always send path plus both old and new, or a non-empty edits[] array; old must never be empty. Both tools validate against the current on-disk file; read when you need context or after a mismatch/ambiguity.",
-		"Use write_file for complete generated documents or intentional full-file regeneration; existing targets require overwrite=true. Use append_file for long reports built in bounded sections. Never use shell heredocs for large file content.",
+		"Use write_file for complete generated documents or intentional full-file regeneration; it atomically replaces an existing target by default. Use expected_sha256 only when you need to reject a replacement after a concurrent change. Use append_file for long reports built in bounded sections. Never use shell heredocs for large file content.",
 		"create_file is creation-only. The ambiguous legacy tool name `write` is unsupported.",
-		"Treat FILE_EXISTS, OVERWRITE_REQUIRED, USE_CREATE_FILE and WRITE_BLOCKED as policy redirects and follow the result instead of repeating a rejected payload unchanged.",
+		"Treat FILE_EXISTS, USE_CREATE_FILE and WRITE_BLOCKED as policy redirects and follow the result instead of repeating a rejected payload unchanged.",
 		"When todo_write is available, use it for work with three or more meaningful implementation steps and keep its snapshot synchronized with actual progress.",
 		"Use code_search for repository text search; it has a bounded pure-Go fallback, so do not install ripgrep solely to inspect source. run_terminal_command prefers the host shell and can fall back to shell=portable for its bounded Bash/POSIX-compatible subset; unsupported shell syntax fails explicitly, and the portable shell is neither full Bash nor a Linux userland and does not replace external git, gh, go, npm, docker or make executables.",
 		"For frontend work, inspect the real UI before and after changes when a running app is available. For broad multi-page regression checks, delegate to the isolated frontend-browser-auditor agent when present so DOM snapshots, console and network noise stay out of the parent context.",

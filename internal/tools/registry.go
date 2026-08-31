@@ -186,7 +186,10 @@ func Schemas(names []string) []Schema {
 }
 
 // Execute runs a tool by name with decoded arguments.
-func Execute(ctx context.Context, name string, args map[string]any, env Env) (string, error) {
+func Execute(ctx context.Context, name string, args map[string]any, env Env) (out string, err error) {
+	defer func() {
+		recordToolDiagnostic(name, args, env, out, err)
+	}()
 	if args == nil {
 		args = map[string]any{}
 	}
@@ -341,8 +344,8 @@ func Select(prompt string) []string {
 		}
 	}
 	// create_file remains narrower than the generic write/edit surface because it
-	// is creation-only. write_file is safe to expose broadly: existing targets
-	// still require an explicit overwrite=true argument.
+	// is creation-only. write_file is safe to expose broadly and intentionally
+	// replaces an existing destination atomically.
 	// If a broader implementation later needs a new file, tool_search can load it.
 	if createFilePattern.MatchString(p) || newFilePattern.MatchString(p) {
 		if _, ok := registry["create_file"]; ok {

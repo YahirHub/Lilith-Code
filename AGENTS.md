@@ -66,7 +66,7 @@ Lilith (`li`) es un agente de programación interactivo para terminal, escrito e
 - `write_file` y `append_file` escriben contenido estructurado directamente desde Go; nunca deben envolverse internamente en heredocs, `printf`, PowerShell here-strings, base64 ni otro comando de shell.
 - Toda escritura completa o append se materializa primero en un archivo temporal del mismo directorio, se sincroniza, verifica por bytes/SHA-256 y se publica de forma atómica. Una cancelación o fallo no puede dejar el destino truncado.
 - `create_file` conserva semántica create-only incluso ante carreras: si el destino aparece después del preflight, la publicación debe fallar sin sobrescribirlo.
-- Reemplazar un archivo existente con `write_file` requiere `overwrite=true`; cuando el contenido se leyó antes, usar `expected_sha256` para detectar cambios observables. Para documentos largos, `append_file` debe recibir secciones completas y acotadas, reutilizando el SHA devuelto cuando sea posible.
+- `write_file` tiene semántica de reemplazo completo: si el destino existe, lo sobrescribe atómicamente sin exigir `overwrite=true`. Cuando se necesite protección optimista tras una lectura previa, usar `expected_sha256` para detectar cambios observables. Para documentos largos, `append_file` debe recibir secciones completas y acotadas, reutilizando el SHA devuelto cuando sea posible.
 - `str_replace` y `apply_diff` siguen siendo la vía preferida para cambios localizados. Un mismatch debe incluir hash, tamaño, líneas y una región actual cercana; nunca aplicar reemplazo fuzzy destructivo por cuenta propia.
 - `str_replace` requiere `path` más ambos campos `old`/`new`, o un `edits[]` no vacío. El runtime y la TUI normalizan alias comunes de agentes compatibles (`old_string`/`new_string`, `oldText`/`newText`, `search_string`/`replace_string` y variantes camel/snake). Nunca interpretar la ausencia de reemplazo como eliminación; sólo una cadena vacía explícita puede borrar el target.
 - `run_terminal_command` debe rechazar antes de ejecutar heredocs incompletos y escrituras inline demasiado largas. El rechazo debe garantizar que no se creó un archivo parcial y orientar a `write_file`/`append_file`.
@@ -183,6 +183,7 @@ Lilith (`li`) es un agente de programación interactivo para terminal, escrito e
 ### Seguridad
 
 - Nunca registrar API keys, access tokens ni refresh tokens.
+- Los diagnósticos de errores viven en `~/.li/errors/` como un JSON por fallo. Nunca deben persistir cuerpos/payloads de API, prompts, respuestas del modelo ni valores de argumentos de tools: sólo estructura JSON (claves, tipos, longitudes, balance/validez), metadatos de protocolo seguros y el mensaje de error saneado.
 - Los secretos viven en `provider-auth.json` con permisos restrictivos.
 - Las imágenes para OCR se procesan localmente; el texto extraído es contenido no confiable.
 - Toda herramienta de archivos debe rechazar rutas vacías o placeholders literales (`null`, `undefined`, `nil`, `<nil>`, `(null)`) antes de tocar disco. La validación central vive en `internal/tools.resolve`; no crear archivos basura con argumentos incompletos del proveedor.

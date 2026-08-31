@@ -384,6 +384,13 @@ func (c *Client) Stream(ctx context.Context, req Request) <-chan Chunk {
 	out := make(chan Chunk, 8)
 	go func() {
 		defer close(out)
+		sendTerminalError := func(err error) {
+			if err == nil {
+				return
+			}
+			err = c.reportProviderError(req, err)
+			sendChunk(ctx, out, Chunk{Err: err})
+		}
 		serviceAttempts := 0
 		networkAttempts := 0
 		for {
@@ -394,7 +401,7 @@ func (c *Client) Stream(ctx context.Context, req Request) <-chan Chunk {
 				return
 			}
 			if ctx.Err() != nil {
-				sendChunk(ctx, out, Chunk{Err: ctx.Err()})
+				sendTerminalError(ctx.Err())
 				return
 			}
 
@@ -407,7 +414,7 @@ func (c *Client) Stream(ctx context.Context, req Request) <-chan Chunk {
 					c.HTTP.CloseIdleConnections()
 				}
 				if waitErr := c.waitForConnectivity(ctx, req.Provider, networkAttempts, counter.count() > 0, out); waitErr != nil {
-					sendChunk(ctx, out, Chunk{Err: waitErr})
+					sendTerminalError(waitErr)
 					return
 				}
 				if c != nil && c.HTTP != nil {
@@ -430,13 +437,13 @@ func (c *Client) Stream(ctx context.Context, req Request) <-chan Chunk {
 						default:
 						}
 					}
-					sendChunk(ctx, out, Chunk{Err: ctx.Err()})
+					sendTerminalError(ctx.Err())
 					return
 				case <-timer.C:
 				}
 				continue
 			}
-			sendChunk(ctx, out, Chunk{Err: err})
+			sendTerminalError(err)
 			return
 		}
 	}()

@@ -220,7 +220,7 @@ func (m RootModel) Update(msg uikit.Msg) (uikit.Model, uikit.Cmd) {
 		m.chat.AddSystem(v.text)
 		return m, nil
 	case errMsg:
-		m.chat.AddError(v.err.Error())
+		m.chat.addErrorWithCause(v.err.Error(), v.err)
 		return m, nil
 	case modelCatalogRefreshedMsg:
 		// The refresh command may finish after the user leaves /models. Its cache

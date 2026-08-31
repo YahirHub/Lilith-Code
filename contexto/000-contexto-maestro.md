@@ -215,7 +215,7 @@ El perfil ligero se agrega únicamente al mensaje de sistema del agente principa
 Las escrituras extensas del agente ya no dependen de heredocs o literales largos
 en `run_terminal_command`:
 
-- `write_file` recibe el contenido completo, exige `overwrite=true` para un destino existente, admite `expected_sha256` y limita cada llamada a 1 MiB;
+- `write_file` recibe el contenido completo, reemplaza directamente un destino existente, admite `expected_sha256` como guard opcional y limita cada llamada a 1 MiB;
 - `append_file` construye documentos largos por secciones de hasta 1 MiB, no inserta saltos de línea automáticamente y limita el archivo final a 64 MiB;
 - `create_file`, `str_replace` y `apply_diff` usan el mismo backend atómico;
 - el backend escribe un temporal en el directorio del destino, preserva permisos, sincroniza, publica sin ventana de contenido parcial y verifica bytes/SHA-256;
@@ -223,9 +223,9 @@ en `run_terminal_command`:
 - la shell rechaza heredocs sin delimitador y escrituras inline superiores al umbral seguro antes de iniciar el proceso;
 - un mismatch de `str_replace` devuelve el estado actual, SHA-256 y una región cercana para que el modelo vuelva a leer y reintente con texto vigente.
 
-La TUI renderiza `write_file` y `append_file` como paneles de archivo. Cuando un
-modelo intenta reemplazar sin autorización, se interrumpe el stream de argumentos,
-se compacta el cuerpo rechazado y se devuelve `OVERWRITE_REQUIRED` sin tocar disco.
+La TUI renderiza `write_file` y `append_file` como paneles de archivo. `write_file`
+no hace preflight de overwrite: una ruta existente conserva el stream completo y se
+reemplaza atómicamente al ejecutar la herramienta.
 
 ## 10 quater. Shell nativa por sistema
 
@@ -249,6 +249,7 @@ se compacta el cuerpo rechazado y se devuelve `OVERWRITE_REQUIRED` sin tocar dis
 ## 11. Persistencia y seguridad
 
 - Directorios y archivos sensibles usan permisos restrictivos.
+- Cada error terminal de proveedor, tool, TUI o CLI genera un JSON individual bajo `~/.li/errors/`. Estos diagnósticos conservan sólo estructura de JSON (claves, tipos, tamaños, validez/balance), secuencia/metadatos de protocolo seguros y mensajes saneados; nunca guardan cuerpos de API, prompts, respuestas del modelo ni valores de argumentos de tools.
 - Secretos nunca deben aparecer en logs ni documentos.
 - Los catálogos de modelos no contienen credenciales.
 - En Plan se bloquean mutaciones y shell no seguro.
@@ -449,3 +450,10 @@ El entorno de entrega puede usar stubs locales sólo para comprobar la arquitect
 - El parser acepta arrays JSON y wrappers con `cookies`, normaliza campos comunes de extensiones, conserva `hostOnly`, `Secure`, `HttpOnly`, `SameSite`, expiración y las reglas `__Secure-`/`__Host-`, limita tamaño/cantidad y omite entradas incompatibles. Las cookies particionadas no se convierten silenciosamente en cookies normales.
 - Los valores permanecen file-backed dentro del runtime local. La salida del tool sólo devuelve contadores `imported`/`skipped`; no devuelve valores, dominios ni el contenido del archivo.
 - Para sesiones autenticadas repetibles se prefiere `profile_mode=persistent` + importación inicial de cookies: después el perfil aislado de Lilith conserva su propio estado sin depender del perfil personal del navegador.
+
+## 150 · Command Code: presupuesto de salida correcto para tools grandes
+
+- El fallo `argumentos JSON incompletos para write_file` observado con MiMo V2.5 Pro era un truncado de generación: el stream y el `tool-call` terminaban dentro de `content`, no una pérdida de la ruta ni un problema de shell.
+- El catálogo conserva `MaxOutputTokens` como metadata informativa del modelo, pero el transporte ya no lo usa para imponer un techo de salida propio.
+- `/alpha/generate` exige `max_tokens`: aunque el schema acepta hasta 200 000, algunas rutas upstream rechazan valores por encima de la salida real del modelo con `Param Incorrect`; Lilith envía el `MaxOutputTokens` conocido (MiMo V2.5 Pro/V2.5: 131 072) y usa 131 072 como fallback seguro cuando no hay metadata.
+- Los reportes estructurales incluyen `requested_max_tokens` y `finish_reason`; si el gateway termina por `length` con una tool incompleta, el mensaje indica que se alcanzó el límite del modelo/proveedor sin atribuirlo a un techo local de Lilith.

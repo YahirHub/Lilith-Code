@@ -214,8 +214,6 @@ func classifyAdaptiveToolResult(toolName, content string) (adaptiveGuidanceCateg
 	switch {
 	case strings.HasPrefix(text, "FILE_EXISTS:"):
 		return guidanceFileWorkflow, "file_exists", true, false
-	case strings.HasPrefix(text, "OVERWRITE_REQUIRED:"):
-		return guidanceFileWorkflow, "overwrite_required", true, false
 	case strings.HasPrefix(text, "USE_CREATE_FILE:"):
 		return guidanceFileWorkflow, "use_create_file", true, false
 	case strings.HasPrefix(text, "WRITE_BLOCKED:"):
@@ -277,7 +275,7 @@ func (s *adaptiveGuidanceState) promptBlock() string {
 		}
 	}
 	if level := s.scores[guidanceFileWorkflow]; level > 0 {
-		b.WriteString("- FILE_EXISTS/OVERWRITE_REQUIRED are redirects, not permission to delete a file. Keep existing files and use read_files plus str_replace/apply_diff for edits; use write_file overwrite=true only for an intentional whole-file replacement.\n")
+		b.WriteString("- FILE_EXISTS is a create_file redirect, not permission to delete a file. Keep existing files and use read_files plus str_replace/apply_diff for targeted edits; write_file is the explicit whole-file replacement tool.\n")
 		if level > 1 {
 			b.WriteString("- Never run rm/del solely to make create_file succeed. For large generated files, use native write_file/append_file in bounded complete sections.\n")
 		}

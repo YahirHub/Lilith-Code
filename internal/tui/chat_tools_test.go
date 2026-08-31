@@ -172,7 +172,7 @@ func TestSystemPromptKeepsStableToolGuidanceAcrossLazyToolSets(t *testing.T) {
 		"old must never be empty",
 		"Use write_file for complete generated documents",
 		"Use append_file for long reports",
-		"FILE_EXISTS, OVERWRITE_REQUIRED, USE_CREATE_FILE and WRITE_BLOCKED",
+		"FILE_EXISTS, USE_CREATE_FILE and WRITE_BLOCKED",
 	} {
 		if !strings.Contains(one, want) {
 			t.Fatalf("stable tool guidance missing %q:\n%s", want, one)
@@ -183,18 +183,15 @@ func TestSystemPromptKeepsStableToolGuidanceAcrossLazyToolSets(t *testing.T) {
 	}
 }
 
-func TestPreflightStreamingWriteFileExistingRequiresExplicitOverwrite(t *testing.T) {
+func TestPreflightStreamingWriteFileExistingContinues(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "styles.css"), []byte("body{}"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	call := makeToolCall("write_file", `{"path":"styles.css","content":"`+strings.Repeat("x", 200))
-	got, result, ok := preflightStreamingCreateCall(root, call)
-	if !ok || !strings.HasPrefix(result, "OVERWRITE_REQUIRED:") {
-		t.Fatalf("write_file without overwrite must be intercepted: ok=%v result=%q", ok, result)
-	}
-	if strings.Contains(got.Function.Arguments, strings.Repeat("x", 20)) {
-		t.Fatalf("rejected overwrite body leaked into compact call: %s", got.Function.Arguments)
+	_, result, intercepted := preflightStreamingCreateCall(root, call)
+	if intercepted || result != "" {
+		t.Fatalf("write_file must keep streaming for an existing target: intercepted=%v result=%q", intercepted, result)
 	}
 }
 
@@ -210,11 +207,11 @@ func TestPreflightStreamingLegacyWriteMissingRedirectsToCreateFile(t *testing.T)
 	}
 }
 
-func TestFilePanelTreatsOverwriteRequirementAsSkipped(t *testing.T) {
+func TestFilePanelTreatsWriteReplacementAsDone(t *testing.T) {
 	p := &FilePanel{Tool: "write_file", Path: "styles.css", Content: strings.Repeat("x\n", 50)}
-	p.Finish("OVERWRITE_REQUIRED: styles.css already exists. Retry with overwrite=true.")
-	if !p.Done || !p.Skipped || p.Failed {
-		t.Fatalf("overwrite requirement should be a recoverable skip: %+v", p)
+	p.Finish("replaced styles.css\nbytes_written: 50\natomic: yes")
+	if !p.Done || p.Skipped || p.Failed {
+		t.Fatalf("write_file replacement should complete normally: %+v", p)
 	}
 }
 
@@ -254,15 +251,15 @@ func TestAmbiguousLegacyWriteIsStoppedAsSoonAsToolNameIsKnown(t *testing.T) {
 	}
 }
 
-func TestPreflightStreamingWriteFileWithOverwriteContinues(t *testing.T) {
+func TestPreflightStreamingWriteFileLegacyOverwriteFlagStillContinues(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "report.md"), []byte("old"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	call := makeToolCall("write_file", `{"path":"report.md","overwrite":true,"content":"partial`)
+	call := makeToolCall("write_file", `{"path":"report.md","overwrite":false,"content":"partial`)
 	_, _, intercepted := preflightStreamingCreateCall(root, call)
 	if intercepted {
-		t.Fatal("write_file with overwrite=true must continue streaming")
+		t.Fatal("legacy overwrite arguments must not re-enable overwrite preflight")
 	}
 }
 
@@ -275,18 +272,6 @@ func TestPreflightStreamingAppendFileAlwaysContinues(t *testing.T) {
 	_, _, intercepted := preflightStreamingCreateCall(root, call)
 	if intercepted {
 		t.Fatal("append_file must not be rejected for existing targets")
-	}
-}
-
-func TestCompleteJSONBool(t *testing.T) {
-	if value, ok := completeJSONBool(`{"overwrite":true,"content":"x"}`, "overwrite"); !ok || !value {
-		t.Fatalf("true boolean not parsed: value=%v ok=%v", value, ok)
-	}
-	if value, ok := completeJSONBool(`{"overwrite":false}`, "overwrite"); !ok || value {
-		t.Fatalf("false boolean not parsed: value=%v ok=%v", value, ok)
-	}
-	if _, ok := completeJSONBool(`{"overwrite":tru`, "overwrite"); ok {
-		t.Fatal("partial boolean must not be considered complete")
 	}
 }
 
