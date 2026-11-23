@@ -39,6 +39,11 @@ type Request struct {
 	// Only applies to native shells; the portable interpreter runs in
 	// process and cannot be detached.
 	BackgroundOnTimeout bool
+	// DisabledPortable lists portable toolbox commands disabled in the
+	// user configuration; their Go handlers are skipped during command
+	// resolution (a native executable in PATH still applies). Only used
+	// when the portable shell is selected.
+	DisabledPortable []string
 }
 
 // Result is the structured outcome of a command.
@@ -121,7 +126,11 @@ func Run(ctx context.Context, req Request) (Result, error) {
 
 	if spec.Kind == ShellPortable {
 		start := time.Now()
-		stdout, stderr, exitCode, runErr := runPortable(runCtx, command, dir)
+		disabled := make(map[string]bool, len(req.DisabledPortable))
+		for _, name := range req.DisabledPortable {
+			disabled[strings.ToLower(strings.TrimSpace(name))] = true
+		}
+		stdout, stderr, exitCode, runErr := runPortable(runCtx, command, dir, disabled)
 		elapsed := time.Since(start)
 		res := Result{
 			Command:    command,

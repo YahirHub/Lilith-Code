@@ -51,19 +51,21 @@ func (b *lockedBuffer) Bytes() []byte {
 	return []byte(b.b.String())
 }
 
-func runPortable(ctx context.Context, command, dir string) (stdout, stderr []byte, exitCode int, err error) {
+func runPortable(ctx context.Context, command, dir string, disabled map[string]bool) (stdout, stderr []byte, exitCode int, err error) {
 	absDir, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, nil, 1, err
 	}
 	var outBuf, errBuf lockedBuffer
 	runner, err := portablesh.New(portablesh.Config{
-		Dir:     absDir,
-		Env:     os.Environ(),
-		Stdin:   strings.NewReader(""),
-		Stdout:  &outBuf,
-		Stderr:  &errBuf,
-		Handler: portableCommandFallback,
+		Dir:    absDir,
+		Env:    os.Environ(),
+		Stdin:  strings.NewReader(""),
+		Stdout: &outBuf,
+		Stderr: &errBuf,
+		Handler: func(hctx context.Context, cmd portablesh.Command) (bool, error) {
+			return portableCommandFallbackDisabled(hctx, cmd, disabled)
+		},
 	})
 	if err != nil {
 		return nil, nil, 1, err
@@ -91,6 +93,10 @@ func runPortable(ctx context.Context, command, dir string) (stdout, stderr []byt
 }
 
 func portableCommandFallback(ctx context.Context, command portablesh.Command) (bool, error) {
+	return portableCommandFallbackDisabled(ctx, command, nil)
+}
+
+func portableCommandFallbackDisabled(ctx context.Context, command portablesh.Command, disabled map[string]bool) (bool, error) {
 	args := command.Args
 	if len(args) == 0 || strings.ContainsAny(args[0], `/\\`) {
 		return false, nil
@@ -98,6 +104,7 @@ func portableCommandFallback(ctx context.Context, command portablesh.Command) (b
 	hc := portableHandlerContext{
 		Dir: command.Dir, Env: command.Env,
 		Stdin: command.Stdin, Stdout: command.Stdout, Stderr: command.Stderr,
+		Disabled: disabled,
 	}
 	name := strings.ToLower(filepath.Base(args[0]))
 	name = strings.TrimSuffix(name, ".exe")
@@ -105,13 +112,17 @@ func portableCommandFallback(ctx context.Context, command portablesh.Command) (b
 	// find. In the explicitly portable shell, keep `find` deterministic and
 	// POSIX-like instead of delegating to that incompatible executable. A
 	// caller can still invoke any external find by an explicit path.
-	preferPortable := runtime.GOOS == "windows" && name == "find"
+	preferPortable := runtime.GOOS == "windows" && name == "find" && !disabled[name]
 	if !preferPortable {
 		if _, err := portablesh.LookPath(hc.Dir, hc.Env, args[0]); err == nil {
 			return false, nil
 		}
 	}
 	handler, ok := portableCommands[name]
+	if ok && disabled[name] {
+		fmt.Fprintf(hc.Stderr, "%s: portable command disabled by configuration (re-enable it in /config, Shell section, or remove it from disabledPortableTools in settings.json)\n", args[0])
+		return true, portablesh.ExitStatus(127)
+	}
 	if !ok {
 		fmt.Fprintf(hc.Stderr, "%s: command not found (portable shell only replaces shell syntax and a curated Go toolbox; install the executable or use a Lilith tool)\n", args[0])
 		return true, portablesh.ExitStatus(127)
@@ -125,27 +136,61 @@ type portableHandlerContext struct {
 	Stdin  io.Reader
 	Stdout io.Writer
 	Stderr io.Writer
+	// Disabled holds the portable toolbox commands turned off in the user
+	// configuration (settings.json disabledPortableTools). A disabled
+	// command never runs its Go handler; a native executable in PATH still
+	// wins, exactly as if the handler did not exist.
+	Disabled map[string]bool
 }
 
 type portableCommand func(context.Context, portableHandlerContext, []string) error
 
-var portableCommands = map[string]portableCommand{
-	"rg":        portableRG,
-	"ripgrep":   portableRG,
-	"grep":      portableGrep,
-	"find":      portableFind,
-	"ls":        portableLS,
-	"cat":       portableCat,
-	"head":      portableHead,
-	"tail":      portableTail,
-	"wc":        portableWC,
-	"mkdir":     portableMkdir,
-	"touch":     portableTouch,
-	"cp":        portableCopy,
-	"mv":        portableMove,
-	"rm":        portableRemove,
-	"chmod":     portableChmod,
-	"sha256sum": portableSHA256,
+var portableCommands map[string]portableCommand
+
+func init() {
+	portableCommands = map[string]portableCommand{
+		"rg":        portableRG,
+		"ripgrep":   portableRG,
+		"grep":      portableGrep,
+		"find":      portableFind,
+		"ls":        portableLS,
+		"cat":       portableCat,
+		"head":      portableHead,
+		"tail":      portableTail,
+		"wc":        portableWC,
+		"mkdir":     portableMkdir,
+		"touch":     portableTouch,
+		"cp":        portableCopy,
+		"mv":        portableMove,
+		"rm":        portableRemove,
+		"chmod":     portableChmod,
+		"sha256sum": portableSHA256,
+		"sed":       portableSed,
+		"awk":       portableAwk,
+		"sort":      portableSort,
+		"uniq":      portableUniq,
+		"cut":       portableCut,
+		"tr":        portableTr,
+		"xargs":     portableXargs,
+		"rev":       portableRev,
+		"diff":      portableDiff,
+	}
+}
+
+// PortableCommandNames returns the sorted names of every command in the
+// integrated portable toolbox, excluding the internal "ripgrep" alias of
+// rg. It backs the /config screen section that enables or disables
+// individual commands.
+func PortableCommandNames() []string {
+	names := make([]string, 0, len(portableCommands))
+	for name := range portableCommands {
+		if name == "ripgrep" {
+			continue
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 func portableRG(ctx context.Context, hc portableHandlerContext, args []string) error {
