@@ -121,12 +121,18 @@ func buildCodexPayload(req Request) ([]byte, error) {
 			}
 			instructions.WriteString(m.Content)
 		case "user":
+			content := []map[string]any{
+				{"type": "input_text", "text": m.Content},
+			}
+			for _, part := range m.Parts {
+				if part.Type == "image" && part.ImageData != "" {
+					content = append(content, map[string]any{
+						"type": "input_image", "image_url": part.DataURL(),
+					})
+				}
+			}
 			input = append(input, map[string]any{
-				"type": "message",
-				"role": "user",
-				"content": []map[string]any{
-					{"type": "input_text", "text": m.Content},
-				},
+				"type": "message", "role": "user", "content": content,
 			})
 		case "assistant":
 			if m.Content != "" {

@@ -78,7 +78,25 @@ func buildCommandCodeEnvelope(req Request) commandCodeEnvelope {
 				system = append(system, msg.Content)
 			}
 		case "user":
-			messages = append(messages, commandCodeMessage{Role: "user", Content: msg.Content})
+			if msg.HasImages() {
+				parts := make([]any, 0, len(msg.Parts)+1)
+				if msg.Content != "" {
+					parts = append(parts, map[string]any{"type": "text", "text": msg.Content})
+				}
+				for _, part := range msg.Parts {
+					if part.Type == "image" && part.ImageData != "" {
+						parts = append(parts, map[string]any{
+							"type": "image",
+							"source": map[string]any{
+								"type": "base64", "media_type": part.ImageMime, "data": part.ImageData,
+							},
+						})
+					}
+				}
+				messages = append(messages, commandCodeMessage{Role: "user", Content: parts})
+			} else {
+				messages = append(messages, commandCodeMessage{Role: "user", Content: msg.Content})
+			}
 		case "assistant":
 			parts := make([]any, 0, 2+len(msg.ToolCalls))
 			if msg.Content != "" {

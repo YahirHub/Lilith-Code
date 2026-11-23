@@ -41,6 +41,11 @@ type Message struct {
 	ToolCalls        []ToolCall `json:"tool_calls,omitempty"`
 	ToolCallID       string     `json:"tool_call_id,omitempty"`
 	Name             string     `json:"name,omitempty"`
+	// Parts carries multimodal content (text/image segments) alongside the
+	// plain-text Content. It is never serialized as its own field: each
+	// transport projects it into its native content representation
+	// (see parts.go and MarshalJSON).
+	Parts []ContentPart `json:"-"`
 }
 
 // Request configures a single chat call.
