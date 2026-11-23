@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"modelkit"
-	"modelkit/toolstream"
+	"github.com/ThowiLabs/modelkit"
+	"github.com/ThowiLabs/modelkit/toolstream"
 )
 
 // Gemini speaks the Google Gemini generateContent streaming protocol

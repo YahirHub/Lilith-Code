@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"modelkit/partialjson"
+	"github.com/ThowiLabs/modelkit/partialjson"
 )
 
 // SanitizeToolCallArguments returns a valid JSON object string suitable for

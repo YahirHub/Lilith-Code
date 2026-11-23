@@ -14,7 +14,7 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
-	mkedit "modelkit/edit"
+	mkedit "github.com/ThowiLabs/modelkit/edit"
 
 	"github.com/lilith/li/internal/media"
 )

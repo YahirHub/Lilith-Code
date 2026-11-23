@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"modelkit"
+	"github.com/ThowiLabs/modelkit"
 )
 
 func TestOpenAIChatStreamingToolCall(t *testing.T) {

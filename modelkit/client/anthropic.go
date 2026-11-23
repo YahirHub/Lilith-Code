@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 
-	"modelkit"
-	"modelkit/toolstream"
+	"github.com/ThowiLabs/modelkit"
+	"github.com/ThowiLabs/modelkit/toolstream"
 )
 
 // Anthropic speaks the Anthropic Messages streaming protocol:

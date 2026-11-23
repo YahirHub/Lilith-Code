@@ -4,8 +4,8 @@ import (
 	"context"
 	"encoding/json"
 
-	"modelkit"
-	"modelkit/toolstream"
+	"github.com/ThowiLabs/modelkit"
+	"github.com/ThowiLabs/modelkit/toolstream"
 )
 
 // OpenAIResponses speaks the OpenAI Responses API streaming protocol:

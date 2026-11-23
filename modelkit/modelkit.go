@@ -28,8 +28,7 @@ const (
 type ToolCall struct {
 	// ID is the provider's call id ("" for providers that do not issue one,
 	// e.g. Gemini; drivers synthesize one in that case).
-	ID string
-	// Name is the tool/function name.
+	ID   string
 	Name string
 	// Arguments is the raw JSON object text of the arguments, as accumulated
 	// from the stream (possibly repaired).
@@ -62,15 +61,12 @@ type Part struct {
 	ImageData string // for Type == "image", base64-encoded bytes (no data: prefix)
 }
 
-// TextPart builds a text segment.
 func TextPart(text string) Part { return Part{Type: "text", Text: text} }
 
-// ImagePart builds an image segment from raw bytes.
 func ImagePart(mime string, data []byte) Part {
 	return Part{Type: "image", ImageMime: mime, ImageData: base64.StdEncoding.EncodeToString(data)}
 }
 
-// HasImages reports whether the message carries at least one image segment.
 func (m Message) HasImages() bool {
 	for _, p := range m.Parts {
 		if p.Type == "image" && p.ImageData != "" {

@@ -20,18 +20,16 @@ import (
 	"net/http"
 	"strings"
 
-	"modelkit"
+	"github.com/ThowiLabs/modelkit"
 )
 
-// Config configures a driver.
 type Config struct {
 	// BaseURL is the API base, e.g. "https://api.openai.com/v1".
 	BaseURL string
 	// APIKey is sent with the protocol's native auth header
 	// (Authorization: Bearer for OpenAI-family, x-api-key for Anthropic,
 	// x-goog-api-key for Gemini) unless Headers already set it.
-	APIKey string
-	// Headers are extra headers sent with every request.
+	APIKey  string
 	Headers map[string]string
 	// ExtraBody is merged into the request JSON body (top level). Useful
 	// for OpenAI-compatible gateways with vendor extensions.

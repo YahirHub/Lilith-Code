@@ -11,8 +11,8 @@ package toolstream
 import (
 	"fmt"
 
-	"modelkit"
-	"modelkit/partialjson"
+	"github.com/ThowiLabs/modelkit"
+	"github.com/ThowiLabs/modelkit/partialjson"
 )
 
 // Pending is one in-flight tool call: identity plus the raw JSON argument
@@ -91,7 +91,6 @@ func (a *Accumulator[K]) Append(key K, text string) bool {
 	return true
 }
 
-// Pending returns the in-flight call under key, if any.
 func (a *Accumulator[K]) Pending(key K) (*Pending, bool) {
 	p, ok := a.pending[key]
 	return p, ok

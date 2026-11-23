@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 
-	"modelkit"
-	"modelkit/toolstream"
+	"github.com/ThowiLabs/modelkit"
+	"github.com/ThowiLabs/modelkit/toolstream"
 )
 
 // OpenAIChat speaks the OpenAI Chat Completions streaming protocol. It is

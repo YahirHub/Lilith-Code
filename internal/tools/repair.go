@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	mkrepair "modelkit/repair"
+	mkrepair "github.com/ThowiLabs/modelkit/repair"
 )
 
 // Tool-input repair, applied to EVERY built-in tool call in Execute before
