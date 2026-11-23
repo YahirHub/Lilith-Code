@@ -11,6 +11,8 @@ import (
 
 	"github.com/lilith/li/internal/codeintel"
 	ligoal "github.com/lilith/li/internal/goal"
+	"github.com/lilith/li/internal/media"
+	models "github.com/lilith/li/internal/models"
 	planstate "github.com/lilith/li/internal/plan"
 	"github.com/lilith/li/internal/subagents"
 	"github.com/lilith/li/internal/tools"
@@ -145,6 +147,13 @@ func (m *ChatModel) toolEnvWithAgentEvents(root string, mode planstate.Mode, eve
 		Knowledge: m.knowledge,
 		AgentMode: mode,
 		Agents:    agentCatalog,
+	}
+	env.ModelID = modelID
+	env.VisionCapable = models.SupportsVision(modelID)
+	env.AttachMedia = func(att media.Attachment) {
+		m.toolMediaMu.Lock()
+		defer m.toolMediaMu.Unlock()
+		m.toolMedia = append(m.toolMedia, att)
 	}
 	if m.ctx.Interactions != nil {
 		env.RequestSecret = m.ctx.Interactions.RequestSecretKind

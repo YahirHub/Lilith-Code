@@ -29,6 +29,7 @@ import (
 	"github.com/lilith/li/internal/knowledge"
 	"github.com/lilith/li/internal/logx"
 	"github.com/lilith/li/internal/mcp"
+	"github.com/lilith/li/internal/media"
 	planstate "github.com/lilith/li/internal/plan"
 	"github.com/lilith/li/internal/providers/openai"
 	"github.com/lilith/li/internal/rewind"
@@ -329,6 +330,18 @@ type ChatModel struct {
 	activeCompactionID           uint64
 	compactionCancel             context.CancelFunc
 	autoCompactionSkipHistoryLen int
+
+	// overflowRecoveryHistoryLen records the history length at which a forced
+	// context-overflow recovery was already spent, so a provider overflow can
+	// bypass the auto-compaction skip guard exactly once per history length.
+	overflowRecoveryHistoryLen int
+	// pendingAttachments holds files the user dropped/pasted as paths, shown
+	// in the attachments bar and sent with the next submitted message.
+	pendingAttachments []media.Attachment
+	// toolMedia accumulates media produced by tools (vision reads) during a
+	// step; runTurn drains it into history before the next request.
+	toolMediaMu sync.Mutex
+	toolMedia   []media.Attachment
 
 	// Persistencia incremental del turno activo. El historial API se guarda
 	// completo en fronteras semánticas; entre ellas sólo escribimos un sidecar
@@ -2527,6 +2540,9 @@ func (m *ChatModel) bottomChromeParts(w, usedTokens, maxTokens int) []string {
 	if palette := m.paletteView(w); palette != "" {
 		parts = append(parts, palette)
 	}
+	if bar := m.attachmentsBar(); bar != "" {
+		parts = append(parts, bar)
+	}
 	parts = append(parts,
 		m.inputBoxView(w),
 		RenderStatusBar(m.ctx, string(m.mode), usedTokens, maxTokens),
@@ -3158,6 +3174,7 @@ func (m *ChatModel) Update(msg uikit.Msg) (uikit.Model, uikit.Cmd) {
 		m.runningCalls = nil
 		if len(v.materialized) > 0 {
 			m.activeTools = m.rememberToolsForMode(m.turnAgentMode, append(m.activeTools, v.materialized...))
+			m.drainToolMedia()
 			m.activeTools = tools.FilterAvailable(m.activeTools, m.toolEnv("", m.turnAgentMode))
 			m.invalidateContextUsage()
 		}
@@ -3322,10 +3339,26 @@ func (m *ChatModel) Update(msg uikit.Msg) (uikit.Model, uikit.Cmd) {
 			pasted = strings.ReplaceAll(pasted, "\r\n", "\n")
 			pasted = strings.ReplaceAll(pasted, "\r", "\n")
 			if pasted != "" {
+				// A paste made only of existing file paths is a terminal
+				// "drop": attach the files instead of inserting their paths
+				// as text (see attachments.go).
+				if m.tryAttachPastedFiles(pasted) {
+					m.updatePalette()
+					m.syncInputHeight()
+					return m, nil
+				}
 				m.textarea.InsertString(pasted)
 				m.updatePalette()
 				m.syncInputHeight()
 			}
+			return m, nil
+		}
+
+		// Backspace with an empty editor removes the last pending attachment
+		// instead of doing nothing, so a mistaken drop is cheap to undo.
+		if v.Type == uikit.KeyBackspace && m.textarea.Value() == "" && len(m.pendingAttachments) > 0 {
+			m.pendingAttachments = m.pendingAttachments[:len(m.pendingAttachments)-1]
+			m.syncInputHeight()
 			return m, nil
 		}
 
@@ -3837,8 +3870,19 @@ func (m *ChatModel) submit(val string) (uikit.Model, uikit.Cmd) {
 		m.AddError(hookErr.Error())
 		return m, nil
 	}
-	m.messages = append(m.messages, ChatMessage{Kind: MsgUser, Content: val, Time: time.Now()})
-	m.appendHistory(openai.Message{Role: "user", Content: modelPrompt})
+	outgoing := openai.Message{Role: "user", Content: modelPrompt}
+	display := val
+	if len(m.pendingAttachments) > 0 {
+		summary, warnNoVision := m.consumePendingAttachments(&outgoing)
+		if summary != "" {
+			display = val + "\n" + summary
+		}
+		if warnNoVision {
+			m.AddSystem("El modelo activo no tiene acceso a visión: las imágenes adjuntas se enviaron solo como referencia de archivo (el modelo puede leerlas con extract_image_text/OCR). Cambia a un modelo con visión para que las vea directamente.")
+		}
+	}
+	m.messages = append(m.messages, ChatMessage{Kind: MsgUser, Content: display, Time: time.Now()})
+	m.appendHistory(outgoing)
 	// Build/Plan/Goal are primary agents. Capture the currently
 	// selected agent for lazy tool selection; beginTurn snapshots the same mode
 	// so a Tab press during execution only affects the NEXT user turn.

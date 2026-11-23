@@ -34,13 +34,20 @@ func (m *ChatModel) prepareRequestMessages(mode planstate.Mode) []openai.Message
 	// Keep the reusable prefix stable. Todo/Plan/path-scoped state belongs near
 	// the current turn; persistent project instructions sit immediately after the
 	// system prompt just like Claude Code's CLAUDE.md user-message layer.
-	systemContent := systemPrompt(m.activeTools, m.skillsBlock(), m.agentsBlock(), "", "")
+	// OpenCode layout: the system prefix stays minimal and byte-stable so
+	// provider prompt caches survive; the skills catalogue (names +
+	// descriptions only, content loads on demand via skill_read) travels in
+	// the user-layer instruction messages below, not in the system prompt.
+	systemContent := systemPrompt(m.activeTools, "", m.agentsBlock(), "", "")
 	if m.codeIntel != nil {
 		systemContent = appendCodeIntelSystemProfile(systemContent, m.codeIntel.PromptBlock())
 	}
 	msgs = append(msgs, openai.Message{Role: "system", Content: systemContent})
 	if projectInstructions := strings.TrimSpace(bundle.StaticPrompt()); projectInstructions != "" {
 		msgs = append(msgs, openai.Message{Role: "user", Content: projectInstructions})
+	}
+	if skillsBlock := strings.TrimSpace(m.skillsBlock()); skillsBlock != "" {
+		msgs = append(msgs, openai.Message{Role: "user", Content: skillsBlock})
 	}
 	if memoryPrompt := strings.TrimSpace(m.mainMemoryPrompt()); memoryPrompt != "" {
 		msgs = append(msgs, openai.Message{Role: "user", Content: memoryPrompt})
