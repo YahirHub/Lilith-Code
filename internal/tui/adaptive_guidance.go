@@ -216,6 +216,8 @@ func classifyAdaptiveToolResult(toolName, content string) (adaptiveGuidanceCateg
 		return guidanceFileWorkflow, "file_exists", true, false
 	case strings.HasPrefix(text, "USE_CREATE_FILE:"):
 		return guidanceFileWorkflow, "use_create_file", true, false
+	case strings.HasPrefix(text, "STASHED:"):
+		return guidanceFileWorkflow, "stashed_write", true, false
 	case strings.HasPrefix(text, "WRITE_BLOCKED:"):
 		return guidanceFileWorkflow, "write_blocked", true, false
 	case strings.Contains(lower, "write accepts at most"):
@@ -275,6 +277,7 @@ func (s *adaptiveGuidanceState) promptBlock() string {
 	}
 	if level := s.scores[guidanceFileWorkflow]; level > 0 {
 		b.WriteString("- FILE_EXISTS is a create redirect, not permission to delete a file. Keep existing files and use read plus edit/patch for targeted edits; write is the explicit whole-file replacement tool.\n")
+		b.WriteString("- When a result says STASHED with a confirm-XXXX code, call confirm_write with that code instead of re-sending the file content.\n")
 		if level > 1 {
 			b.WriteString("- Never run rm/del solely to make a create succeed. For large generated files, split the content across multiple write calls or files.\n")
 		}

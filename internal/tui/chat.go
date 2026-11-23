@@ -4193,7 +4193,14 @@ func preflightStreamingCreateCall(root string, call openai.ToolCall) (openai.Too
 	// append_file are native tools and must not be intercepted as hallucinations.
 	if name == "write" {
 		path, _ := completeJSONString(call.Function.Arguments, "path")
-		result, err := tools.InterceptLegacyWrite(root, name, path)
+		// When the streamed arguments already carry the complete content
+		// string, hand it to the intercept so the payload can be stashed
+		// under a confirm-XXXX code instead of being thrown away.
+		var content []byte
+		if text, ok := completeJSONString(call.Function.Arguments, "content"); ok && text != "" {
+			content = []byte(text)
+		}
+		result, err := tools.InterceptLegacyWrite(root, name, path, content)
 		if err != nil {
 			return call, "", false
 		}
@@ -4280,6 +4287,8 @@ func (m *ChatModel) interceptExistingCreateCall(call openai.ToolCall) (uikit.Cmd
 	}
 
 	switch {
+	case strings.HasPrefix(result, "STASHED:"):
+		m.enableConfirmTool()
 	case strings.HasPrefix(result, "USE_CREATE_FILE:"):
 		m.enableCreateTool()
 	case strings.HasPrefix(result, "WRITE_BLOCKED:"):
@@ -4346,6 +4355,19 @@ func (m *ChatModel) enableCreateTool() {
 		m.activeTools = append(m.activeTools, "create_file")
 		sort.Strings(m.activeTools)
 		m.rememberToolsForMode(m.turnAgentMode, []string{"create_file"})
+	}
+}
+
+func (m *ChatModel) enableConfirmTool() {
+	for _, name := range m.activeTools {
+		if name == "confirm_write" {
+			return
+		}
+	}
+	if _, ok := tools.Get("confirm_write"); ok {
+		m.activeTools = append(m.activeTools, "confirm_write")
+		sort.Strings(m.activeTools)
+		m.rememberToolsForMode(m.turnAgentMode, []string{"confirm_write"})
 	}
 }
 

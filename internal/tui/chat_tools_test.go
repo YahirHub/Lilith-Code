@@ -300,3 +300,21 @@ func TestTextStreamingShowsRespondingUntilProviderCompletes(t *testing.T) {
 		t.Fatalf("la finalización debe limpiar toda actividad: streaming=%v thinking=%v responding=%v working=%v", m.streaming, m.thinking, m.responding, m.working)
 	}
 }
+
+func TestPreflightStreamingLegacyWriteCompleteContentStashes(t *testing.T) {
+	root := t.TempDir()
+	call := makeToolCall("write", `{"path":"new.css","content":"body{color:red}"}`)
+	got, result, ok := preflightStreamingCreateCall(root, call)
+	if !ok || !strings.HasPrefix(result, "STASHED:") {
+		t.Fatalf("legacy write with complete content must be stashed, not discarded: ok=%v result=%q", ok, result)
+	}
+	if !strings.Contains(result, "confirm_write") || !strings.Contains(result, "confirm-") {
+		t.Fatalf("STASHED result must hand the model a confirm-XXXX code: %q", result)
+	}
+	if !strings.Contains(got.Function.Arguments, `"content":""`) {
+		t.Fatalf("stashed call should be compacted before continuation: %s", got.Function.Arguments)
+	}
+	if _, err := os.Stat(filepath.Join(root, "new.css")); !os.IsNotExist(err) {
+		t.Fatalf("preflight stash must not write the file yet: %v", err)
+	}
+}

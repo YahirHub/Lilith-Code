@@ -109,12 +109,16 @@ func PreflightCreateFile(root, rel string) (result string, exists bool, err erro
 }
 
 // InterceptLegacyWrite handles the ambiguous model-hallucinated `write` call without
-// ever mutating disk. Those names are deliberately not exposed in Lilith's
+// ever mutating disk directly. Those names are deliberately not exposed in Lilith's
 // schemas, but some coding models still emit them because other agents use them
-// for overwrite semantics. Returning a compact actionable tool result lets the
-// same turn recover with write_file/create_file or str_replace/apply_diff instead of
-// failing as an unknown tool or rewriting an existing file.
-func InterceptLegacyWrite(root, toolName, rel string) (string, error) {
+// for overwrite semantics. When the call carries its complete content, the payload
+// is stashed in the pending-write registry (see pending_writes.go) and the result
+// hands the model a confirm-XXXX code: one short confirm_write call materializes
+// the file — creating it, or replacing the existing target the stash names —
+// instead of forcing the model to re-emit the whole body. When no complete
+// content is available (the streaming preflight cut the call at its path), the
+// historical compact redirects below are returned instead.
+func InterceptLegacyWrite(root, toolName, rel string, content []byte) (string, error) {
 	if toolName != "write" {
 		return "", fmt.Errorf("unsupported legacy write tool: %s", toolName)
 	}
@@ -126,10 +130,29 @@ func InterceptLegacyWrite(root, toolName, rel string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if len(content) > 0 {
+		if entry, stashErr := stashLegacyWrite(root, path, content, exists); stashErr == nil && entry != nil {
+			return entry.stashedMessage(), nil
+		}
+		// Stash failures fall through to the plain redirects below: the model
+		// can still recover by re-sending the content with the supported tools.
+	}
 	if exists {
 		return result + " The ambiguous legacy write call was blocked before writing any bytes. Use write_file for an intentional full replacement.", nil
 	}
 	return fmt.Sprintf("USE_CREATE_FILE: %s does not exist. Use create_file for a guaranteed-new target or write_file for complete generated content; the ambiguous legacy tool `write` is not executable in Lilith.", path), nil
+}
+
+// stashLegacyWrite stores a complete legacy write payload unless the target
+// is a directory (which a file write can never replace). A nil entry with a
+// nil error means "do not stash; use the plain redirect".
+func stashLegacyWrite(root, rel string, content []byte, exists bool) (*pendingWrite, error) {
+	if full, err := resolve(root, rel); err == nil {
+		if info, statErr := os.Stat(full); statErr == nil && info.IsDir() {
+			return nil, nil
+		}
+	}
+	return StashPendingWrite(root, rel, content, exists)
 }
 
 func init() {
