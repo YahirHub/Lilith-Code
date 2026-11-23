@@ -88,6 +88,21 @@ func AutoThreshold(contextWindow, reserveTokens int) int {
 	return contextWindow - reserveTokens
 }
 
+// EffectiveReserve is the free room kept below the model window before
+// proactive compaction triggers. It follows OpenCode's compaction setting:
+// keep free the greater of DefaultReserveTokens (16k) or 15% of the window.
+// The percentage term matters because the token estimator (chars/4) is
+// optimistic for dense JSON/code and for languages with more tokens per
+// character: a flat 16k reserve on a 1M window lets the estimate drift far
+// past the real limit before the threshold fires.
+func EffectiveReserve(contextWindow int) int {
+	reserve := DefaultReserveTokens
+	if pct := contextWindow * 15 / 100; pct > reserve {
+		reserve = pct
+	}
+	return reserve
+}
+
 // RecentTokenBudget scales Pi's 20k recent-tail target down for small context
 // windows. A fixed 20k tail cannot free space on 8k/16k/32k models; one quarter
 // of the model window preserves useful exact context while leaving room for the

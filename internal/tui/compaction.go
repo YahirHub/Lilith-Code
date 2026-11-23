@@ -89,7 +89,7 @@ func (m *ChatModel) shouldAutoCompact() (compactctx.Plan, bool) {
 	}
 	prepared := m.prepareRequestMessages(mode)
 	schemas := m.requestToolSchemas(mode)
-	if !compactctx.NeedsAutoRequest(prepared, schemas, provider.ContextWindow(modelID), compactctx.DefaultReserveTokens) {
+	if !compactctx.NeedsAutoRequest(prepared, schemas, provider.ContextWindow(modelID), compactctx.EffectiveReserve(provider.ContextWindow(modelID))) {
 		return compactctx.Plan{}, false
 	}
 	plan, ok := m.compactionPlan(true)
@@ -334,6 +334,13 @@ func isContextOverflowError(err error) bool {
 		"context length", "context window", "maximum context", "max context",
 		"too many tokens", "token limit", "prompt is too long", "input is too long",
 		"context_length_exceeded", "context overflow", "exceeds the model's context",
+		// Provider wordings observed in the wild that the original list missed
+		// (see ANALISIS-COMPACTACION.md): Gemini, Mistral, llama.cpp/Ollama,
+		// xAI and generic 413 rejections.
+		"input token count exceeds", "exceeds the maximum number of input tokens",
+		"maximum sequence length", "available context size", "context size",
+		"request too large", "too large for the model", "reduce the length",
+		"prompt exceeds", "input exceeds the", "http 413",
 	} {
 		if strings.Contains(low, fragment) {
 			return true
@@ -347,7 +354,17 @@ func (m *ChatModel) recoverFromContextOverflow(err error) uikit.Cmd {
 		return nil
 	}
 	if m.autoCompactionSkipHistoryLen == len(m.history) {
-		return nil
+		// The skip guard exists to stop preflight loops, but a REAL provider
+		// overflow is new information: the context does not fit even though
+		// the estimator thought it did. Spend exactly one forced recovery for
+		// this history length instead of surfacing the raw provider error;
+		// if that recovery also fails, the guard applies again and the error
+		// is shown (no infinite loop).
+		if m.overflowRecoveryHistoryLen == len(m.history) {
+			return nil
+		}
+		m.overflowRecoveryHistoryLen = len(m.history)
+		m.autoCompactionSkipHistoryLen = 0
 	}
 	m.activeRequestID = 0
 	if m.requestCancel != nil {
