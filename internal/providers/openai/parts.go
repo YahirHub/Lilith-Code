@@ -86,3 +86,38 @@ func (m Message) MarshalJSON() ([]byte, error) {
 	}
 	return json.Marshal(wire)
 }
+
+// ExpandImageMessages rewrites a history so no non-user message carries
+// image parts: each such message is emitted with its image parts removed
+// (text and text parts kept) and the images follow immediately as a user
+// message. Chat Completions only renders images from user messages — a
+// tool message with a multimodal content array is silently dropped by
+// servers such as llama.cpp, which is why OpenCode extracts tool media
+// into user attachments (lowerToolMessages). Client.do applies this to
+// every request, so all transports (modelkit drivers, legacy
+// non-streaming, Codex, CommandCode) receive the already-split history.
+func ExpandImageMessages(msgs []Message) []Message {
+	out := make([]Message, 0, len(msgs))
+	for _, m := range msgs {
+		if m.Role == "user" || !m.HasImages() {
+			out = append(out, m)
+			continue
+		}
+		images := make([]ContentPart, 0, len(m.Parts))
+		rest := make([]ContentPart, 0, len(m.Parts))
+		for _, p := range m.Parts {
+			if p.Type == "image" && p.ImageData != "" {
+				images = append(images, p)
+			} else {
+				rest = append(rest, p)
+			}
+		}
+		m.Parts = rest
+		if len(m.Parts) == 0 {
+			m.Parts = nil
+		}
+		out = append(out, m)
+		out = append(out, Message{Role: "user", Parts: images})
+	}
+	return out
+}

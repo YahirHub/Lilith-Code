@@ -51,6 +51,23 @@ func (d *Gemini) buildBody(req modelkit.Request) map[string]any {
 					"functionResponse": map[string]any{"name": name, "response": map[string]any{"result": m.Content}},
 				}},
 			})
+			if m.HasImages() {
+				// functionResponse carries no media; send the images as a
+				// user content right after it.
+				var imgParts []map[string]any
+				for _, part := range m.Parts {
+					if part.Type == "image" && part.ImageData != "" {
+						imgParts = append(imgParts, map[string]any{
+							"inline_data": map[string]any{"mime_type": part.ImageMime, "data": part.ImageData},
+						})
+					}
+				}
+				if len(imgParts) > 0 {
+					contents = append(contents, map[string]any{
+						"role": "user", "parts": imgParts,
+					})
+				}
+			}
 		case modelkit.RoleAssistant:
 			var parts []map[string]any
 			if m.Content != "" {

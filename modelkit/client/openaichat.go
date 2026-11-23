@@ -47,20 +47,32 @@ func (d *OpenAIChat) buildBody(req modelkit.Request) map[string]any {
 	msgs := make([]chatMessage, 0, len(req.Messages))
 	for _, m := range req.Messages {
 		cm := chatMessage{Role: string(m.Role), Content: m.Content, ReasoningContent: m.Reasoning, ToolCallID: m.ToolCallID, Name: m.Name}
+		var attachments []chatMessage
 		if m.HasImages() {
-			content := make([]any, 0, len(m.Parts)+1)
-			if m.Content != "" {
-				content = append(content, map[string]any{"type": "text", "text": m.Content})
-			}
+			images := make([]any, 0, len(m.Parts))
 			for _, part := range m.Parts {
-				if part.Type == "image" {
-					content = append(content, map[string]any{
+				if part.Type == "image" && part.ImageData != "" {
+					images = append(images, map[string]any{
 						"type":      "image_url",
 						"image_url": map[string]any{"url": "data:" + part.ImageMime + ";base64," + part.ImageData},
 					})
 				}
 			}
-			cm.Content = content
+			if m.Role == modelkit.RoleUser {
+				content := make([]any, 0, len(images)+1)
+				if m.Content != "" {
+					content = append(content, map[string]any{"type": "text", "text": m.Content})
+				}
+				cm.Content = append(content, images...)
+			} else {
+				// Chat Completions only renders images carried by user
+				// messages: a tool message with a multimodal content array
+				// is silently dropped by servers such as llama.cpp. Keep
+				// this message text-only and move its images to a user
+				// message right after it — the attachments pattern
+				// OpenCode applies to tool results (lowerToolMessages).
+				attachments = append(attachments, chatMessage{Role: "user", Content: images})
+			}
 		}
 		for _, tc := range m.ToolCalls {
 			cm.ToolCalls = append(cm.ToolCalls, chatToolCall{
@@ -69,6 +81,7 @@ func (d *OpenAIChat) buildBody(req modelkit.Request) map[string]any {
 			})
 		}
 		msgs = append(msgs, cm)
+		msgs = append(msgs, attachments...)
 	}
 	body := map[string]any{
 		"model":    req.Model,

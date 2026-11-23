@@ -391,6 +391,7 @@ func (c *Client) resolveAPIKey(p providers.Provider) (string, error) {
 // returns or the user cancels the turn.
 const maxServiceAttempts = 3
 
+
 // Stream sends a chat request and pushes chunks into the returned channel.
 // Transport interruptions never destroy the active turn. The client probes the
 // selected endpoint, waits with bounded exponential backoff and retries the
@@ -597,6 +598,9 @@ func IsReasoningContentCarryForwardError(err error) bool {
 
 func (c *Client) do(ctx context.Context, req Request, out *countingSink) error {
 	req.Messages = SanitizeMessages(req.Messages)
+	// Images riding on tool results must travel as user attachments or
+	// Chat-format servers discard them (see ExpandImageMessages).
+	req.Messages = ExpandImageMessages(req.Messages)
 	if req.Provider.Transport == providers.TransportCommandCode || req.Provider.ID == commandcode.ID {
 		return c.streamCommandCode(ctx, req, out)
 	}

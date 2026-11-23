@@ -40,11 +40,23 @@ func (d *Anthropic) buildBody(req modelkit.Request) map[string]any {
 		case modelkit.RoleSystem:
 			system = append(system, m.Content)
 		case modelkit.RoleTool:
+			blocks := []map[string]any{{
+				"type": "tool_result", "tool_use_id": m.ToolCallID, "content": m.Content,
+			}}
+			// A text tool_result cannot carry images; add them as image
+			// blocks in the same user message, right after the result.
+			for _, part := range m.Parts {
+				if part.Type == "image" && part.ImageData != "" {
+					blocks = append(blocks, map[string]any{
+						"type": "image",
+						"source": map[string]any{
+							"type": "base64", "media_type": part.ImageMime, "data": part.ImageData,
+						},
+					})
+				}
+			}
 			msgs = append(msgs, map[string]any{
-				"role": "user",
-				"content": []map[string]any{{
-					"type": "tool_result", "tool_use_id": m.ToolCallID, "content": m.Content,
-				}},
+				"role": "user", "content": blocks,
 			})
 		case modelkit.RoleAssistant:
 			var blocks []map[string]any

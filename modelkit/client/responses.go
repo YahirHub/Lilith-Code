@@ -27,6 +27,23 @@ func (d *OpenAIResponses) buildBody(req modelkit.Request) map[string]any {
 			input = append(input, map[string]any{
 				"type": "function_call_output", "call_id": m.ToolCallID, "output": m.Content,
 			})
+			if m.HasImages() {
+				// function_call_output is text-only; carry the images in a
+				// user message right after it, like OpenCode attachments.
+				content := []map[string]any{}
+				for _, part := range m.Parts {
+					if part.Type == "image" && part.ImageData != "" {
+						content = append(content, map[string]any{
+							"type": "input_image", "image_url": "data:" + part.ImageMime + ";base64," + part.ImageData,
+						})
+					}
+				}
+				if len(content) > 0 {
+					input = append(input, map[string]any{
+						"type": "message", "role": "user", "content": content,
+					})
+				}
+			}
 		default:
 			if m.Content != "" || len(m.ToolCalls) == 0 || m.HasImages() {
 				partType := "input_text"
