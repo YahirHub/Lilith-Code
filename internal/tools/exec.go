@@ -49,9 +49,11 @@ func init() {
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"command": map[string]any{"type": "string", "description": "Full command line to run using the selected shell syntax."},
-				"workdir": map[string]any{"type": "string", "description": "Working directory for the command (default: project root)."},
-				"timeout": map[string]any{"type": "integer", "minimum": 1, "description": "Optional hard deadline in milliseconds. When omitted, long-running builds/tests/installations are unlimited, while repository search commands use a 30-second safety deadline."},
+				"command":         map[string]any{"type": "string", "description": "Full command line to run using the selected shell syntax."},
+				"shell":           map[string]any{"type": "string", "enum": []string{"auto", "bash", "sh", "powershell", "cmd", "portable"}, "description": "Interpreter to use. auto prefers a compatible native shell and falls back to Lilith's embedded pure-Go interpreter for a bounded POSIX/Bash-compatible subset. portable selects that interpreter explicitly."},
+				"workdir":         map[string]any{"type": "string", "description": "Working directory for the command (default: project root)."},
+				"timeout":         map[string]any{"type": "integer", "minimum": 1, "description": "Optional hard deadline in milliseconds. When omitted, long-running builds/tests/installations are unlimited, while repository search commands use a 30-second safety deadline."},
+				"timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "description": "Optional hard deadline in seconds. When omitted, long-running builds/tests/installations are unlimited, while repository search commands use a 30-second safety deadline."},
 			},
 			"required": []string{"command"},
 		},
