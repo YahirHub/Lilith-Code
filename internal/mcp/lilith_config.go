@@ -124,6 +124,7 @@ func convertLilithServer(srv lilithServer) (ServerConfig, bool) {
 	cfg.TimeoutMs = lilithTimeoutMs(srv.Timeout)
 	if len(srv.OAuth) > 0 && string(srv.OAuth) != "false" && string(srv.OAuth) != "null" {
 		cfg.OAuth = true
+		cfg.OAuthCfg = parseOAuthObject(srv.OAuth)
 	}
 	return cfg, true
 }
@@ -255,4 +256,34 @@ func StripJSONC(data []byte) []byte {
 		out.WriteByte(text[i])
 	}
 	return []byte(out.String())
+}
+
+// parseOAuthObject extrae el objeto `oauth` de un servidor remoto.
+// Acepta las claves camelCase del esquema (clientId, clientSecret,
+// tokenUrl, accessToken) y las snake_case equivalentes; `oauth: true`
+// no es un objeto y devuelve nil (solo marca el requisito).
+func parseOAuthObject(raw json.RawMessage) *OAuthConfig {
+	var obj map[string]any
+	if json.Unmarshal(raw, &obj) != nil {
+		return nil
+	}
+	get := func(keys ...string) string {
+		for _, k := range keys {
+			if v, ok := obj[k].(string); ok && strings.TrimSpace(v) != "" {
+				return ExpandEnvRef(v)
+			}
+		}
+		return ""
+	}
+	cfg := &OAuthConfig{
+		ClientID:     get("clientId", "client_id"),
+		ClientSecret: get("clientSecret", "client_secret"),
+		Scope:        get("scope"),
+		TokenURL:     get("tokenUrl", "token_url"),
+		AccessToken:  get("accessToken", "access_token"),
+	}
+	if cfg.ClientID == "" && cfg.ClientSecret == "" && cfg.AccessToken == "" && cfg.TokenURL == "" && cfg.Scope == "" {
+		return nil
+	}
+	return cfg
 }

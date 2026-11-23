@@ -21,18 +21,26 @@ type ServerConfig struct {
 	Headers map[string]string `json:"headers,omitempty"`
 	// Cwd is the working directory for stdio servers (the local `cwd` of the lilith.json mcp schema).
 	Cwd string `json:"cwd,omitempty"`
-	// Disabled keeps a server configured without connecting it. OpenCode v1
-	// spells this as "enabled": false; v2 uses "disabled": true. Both parse
-	// into this field (see lilith_config.go).
+	// Disabled keeps a server configured without connecting it. The v1
+	// form of the schema spells this as "enabled": false; the v2 form uses
+	// "disabled": true. Both parse into this field (see lilith_config.go).
 	Disabled bool `json:"disabled,omitempty"`
 	// TimeoutMs bounds startup/discovery for this server in milliseconds
-	// (OpenCode's timeout, numeric form or {startup,...} object; the startup
-	// value wins when an object is given).
+	// (the schema's timeout, numeric form or {startup,...} object; the
+	// startup value wins when an object is given).
 	TimeoutMs int `json:"timeout_ms,omitempty"`
-	// OAuth marks a remote server that requires OAuth (OpenCode's `oauth`
-	// object or true). Lilith parses and reports it explicitly instead of
-	// silently ignoring the requirement; see Runtime.Connect.
+	// OAuth marks a remote server that requires OAuth (the schema's
+	// `oauth` object or true). Runtime.Connect resolves it via resolveOAuth:
+	// static Authorization header, oauth.accessToken, or the
+	// client_credentials grant; the browser authorization_code flow
+	// stays an explicit error.
 	OAuth bool `json:"oauth,omitempty"`
+	// OAuthCfg is the parsed `oauth` object when the config carries one.
+	// Only the lilith.json parser fills it.
+	OAuthCfg *OAuthConfig `json:"-"`
+	// authz is the token source resolved by Runtime.Connect; the HTTP,
+	// SSE and WebSocket clients consult it per request via applyHeaders.
+	authz tokenSource
 }
 
 type fileConfig struct {

@@ -62,8 +62,21 @@ func (r *Runtime) Connect(ctx context.Context, configs map[string]ServerConfig) 
 			continue
 		}
 		if cfg.OAuth {
-			errs = append(errs, fmt.Errorf("mcp %s: el servidor requiere OAuth (configuración estilo OpenCode); Lilith aún no implementa ese flujo, conéctalo con headers o quita `oauth` de la configuración", name))
-			continue
+			ts, err := resolveOAuth(cfg)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("mcp %s: %w", name, err))
+				continue
+			}
+			if ts != nil {
+				// Validación ansiosa: un error de credenciales o de
+				// descubrimiento debe verse al conectar, no en la
+				// primera llamada a una herramienta.
+				if _, err := ts.Authorization(ctx); err != nil {
+					errs = append(errs, fmt.Errorf("mcp %s: %w", name, err))
+					continue
+				}
+				cfg.authz = ts
+			}
 		}
 		c, err := newClient(cfg)
 		if err != nil {
@@ -450,9 +463,7 @@ func (c *httpClient) rpc(ctx context.Context, method string, params any) (map[st
 	if c.session != "" {
 		req.Header.Set("Mcp-Session-Id", c.session)
 	}
-	for k, v := range c.cfg.Headers {
-		req.Header.Set(k, os.ExpandEnv(v))
-	}
+	c.cfg.applyHeaders(ctx, req.Header)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, err
@@ -497,9 +508,7 @@ func (c *httpClient) notify(ctx context.Context, method string, params any) erro
 		req.Header.Set("Mcp-Session-Id", c.session)
 	}
 	req.Header.Set("MCP-Protocol-Version", protocolVersion)
-	for k, v := range c.cfg.Headers {
-		req.Header.Set(k, os.ExpandEnv(v))
-	}
+	c.cfg.applyHeaders(ctx, req.Header)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return err
@@ -564,9 +573,7 @@ func (c *sseClient) start(ctx context.Context) error {
 		return err
 	}
 	req.Header.Set("Accept", "text/event-stream")
-	for k, v := range c.cfg.Headers {
-		req.Header.Set(k, os.ExpandEnv(v))
-	}
+	c.cfg.applyHeaders(ctx, req.Header)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		cancel()
@@ -655,9 +662,7 @@ func (c *sseClient) send(ctx context.Context, msg map[string]any) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	for k, v := range c.cfg.Headers {
-		req.Header.Set(k, os.ExpandEnv(v))
-	}
+	c.cfg.applyHeaders(ctx, req.Header)
 	resp, err := (&http.Client{Timeout: 5 * time.Minute}).Do(req)
 	if err != nil {
 		return err
@@ -748,9 +753,7 @@ func (c *wsClient) start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for k, v := range c.cfg.Headers {
-		cfg.Header.Set(k, os.ExpandEnv(v))
-	}
+	c.cfg.applyHeaders(ctx, cfg.Header)
 	type result struct {
 		conn *websocket.Conn
 		err  error
