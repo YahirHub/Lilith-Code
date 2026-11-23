@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"modelkit/partialjson"
 )
 
 // SanitizeToolCallArguments returns a valid JSON object string suitable for
@@ -29,6 +31,15 @@ func SanitizeToolCallArguments(raw string) string {
 	repaired := escapeJSONStringControls(trimmed)
 	if isJSONObject(repaired) {
 		return repaired
+	}
+	// modelkit partial-JSON recovery (ported from OpenCode's partial-json):
+	// streamed arguments that end truncated - unterminated string or object -
+	// are recovered into the object the model actually emitted, instead of
+	// degrading silently to an empty object and losing the tool call.
+	if obj, ok := partialjson.ParseObject(trimmed, partialjson.AllowAll); ok {
+		if out, err := json.Marshal(obj); err == nil {
+			return string(out)
+		}
 	}
 	return "{}"
 }

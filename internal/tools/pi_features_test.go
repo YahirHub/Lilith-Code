@@ -98,7 +98,13 @@ func TestStrReplaceAcceptsStringifiedEditsAndPreservesBOMCRLF(t *testing.T) {
 	}
 }
 
-func TestStrReplaceFuzzyUsesNFKC(t *testing.T) {
+func TestStrReplaceDoesNotNFKCFuzzyMatch(t *testing.T) {
+	// Behavior change from the modelkit port (test/modelkit-port): str_replace
+	// now uses OpenCode's edit semantics. Its normalization tiers cover
+	// typographic quotes/dashes/spaces and trailing whitespace, but NOT NFKC
+	// expansion, because NFKC changes text length and offsets and can match a
+	// different region than the model intended. Fullwidth text must be
+	// matched literally.
 	dir := t.TempDir()
 	p := filepath.Join(dir, "unicode.txt")
 	if err := os.WriteFile(p, []byte("ＡＢＣ\u00A0value\n"), 0o644); err != nil {
@@ -109,12 +115,24 @@ func TestStrReplaceFuzzyUsesNFKC(t *testing.T) {
 		"old":  "ABC value",
 		"new":  "normalized",
 	}, Env{Root: dir})
-	if err != nil {
-		t.Fatalf("NFKC fuzzy match failed: %v", err)
+	if err == nil {
+		t.Fatal("expected not-found error: NFKC fuzzy matching is no longer applied")
 	}
 	got, _ := os.ReadFile(p)
+	if string(got) != "ＡＢＣ\u00A0value\n" {
+		t.Fatalf("file must be untouched on a miss, got %q", got)
+	}
+	// The NBSP -> space tier still applies when the letters themselves match.
+	if _, err := Execute(context.Background(), "str_replace", map[string]any{
+		"path": "unicode.txt",
+		"old":  "ＡＢＣ value",
+		"new":  "normalized",
+	}, Env{Root: dir}); err != nil {
+		t.Fatalf("typographic/space-normalized match failed: %v", err)
+	}
+	got, _ = os.ReadFile(p)
 	if string(got) != "normalized\n" {
-		t.Fatalf("unexpected fuzzy result: %q", got)
+		t.Fatalf("unexpected result: %q", got)
 	}
 }
 

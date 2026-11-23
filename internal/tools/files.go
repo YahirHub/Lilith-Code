@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	"golang.org/x/text/unicode/norm"
+
+	mkedit "modelkit/edit"
 )
 
 // MaxFileBytes bounds what a single read injects into the context.
@@ -917,91 +919,45 @@ func fuzzyOccurrenceCount(content, oldText string) int {
 	return strings.Count(normalizeFuzzy(content), oldText)
 }
 
-// applyEdits follows pi.dev's important safety property: every replacement is
-// checked against the file as it exists at execution time. A prior read_files
-// call is useful for the model but is not trusted as a freshness guarantee.
+// applyEdits applies replacements with modelkit/edit, the Go port of
+// OpenCode's edit tool semantics: matching happens against the LF view the
+// model sees (offsets mapped back to the source, so CRLF/mixed-ending files
+// keep their bytes outside the edited region), with exact, typographic and
+// trailing-whitespace match tiers and unique-match enforcement. Each edit is
+// applied to the current content in order, preserving pi.dev's safety
+// property that replacements are checked against the file as it exists at
+// execution time. A prior read_files call is useful for the model but is not
+// trusted as a freshness guarantee.
 func applyEdits(src string, edits []editPair, rel string) (string, int, error) {
 	bom, content := stripUTF8BOM(src)
-	ending := detectLineEnding(content)
-	normalizedContent := normalizeToLF(content)
-
-	type indexedEdit struct {
-		index int
-		old   string
-		new   string
-	}
-	active := make([]indexedEdit, 0, len(edits))
+	applied := 0
 	for i, edit := range edits {
-		oldText := normalizeToLF(edit.old)
-		newText := normalizeToLF(edit.new)
-		if oldText == "" {
+		if edit.old == "" {
 			return "", 0, fmt.Errorf("edits[%d].old must not be empty in %s", i, rel)
 		}
-		if oldText == newText {
+		if edit.old == edit.new {
 			continue
 		}
-		active = append(active, indexedEdit{index: i, old: oldText, new: newText})
-	}
-	if len(active) == 0 {
-		return src, 0, nil
-	}
-
-	usedFuzzy := false
-	for _, edit := range active {
-		_, _, fuzzy, found := fuzzyFind(normalizedContent, edit.old)
-		if !found {
-			return "", 0, &editTargetError{EditIndex: edit.index, Kind: "not_found", Needle: edit.old, Rel: rel}
-		}
-		usedFuzzy = usedFuzzy || fuzzy
-	}
-
-	base := normalizedContent
-	if usedFuzzy {
-		base = normalizeFuzzy(normalizedContent)
-	}
-
-	replacements := make([]textReplacement, 0, len(active))
-	for _, edit := range active {
-		idx, matchLen, _, found := fuzzyFind(base, edit.old)
-		if !found {
-			return "", 0, &editTargetError{EditIndex: edit.index, Kind: "not_found", Needle: edit.old, Rel: rel}
-		}
-		occurrences := fuzzyOccurrenceCount(base, edit.old)
-		if occurrences > 1 {
-			return "", 0, &editTargetError{EditIndex: edit.index, Kind: "ambiguous", Needle: edit.old, Occurrences: occurrences, Rel: rel}
-		}
-		replacements = append(replacements, textReplacement{
-			editIndex:  edit.index,
-			matchIndex: idx,
-			matchLen:   matchLen,
-			newText:    edit.new,
-		})
-	}
-
-	sort.Slice(replacements, func(i, j int) bool { return replacements[i].matchIndex < replacements[j].matchIndex })
-	for i := 1; i < len(replacements); i++ {
-		prev, cur := replacements[i-1], replacements[i]
-		if prev.matchIndex+prev.matchLen > cur.matchIndex {
-			return "", 0, fmt.Errorf("edits[%d] and edits[%d] overlap in %s. Merge touching changes into one edit", prev.editIndex, cur.editIndex, rel)
-		}
-	}
-
-	var newContent string
-	if usedFuzzy {
-		var err error
-		newContent, err = applyReplacementsPreservingUnchangedLines(normalizedContent, base, replacements)
+		out, _, err := mkedit.Apply(content, edit.old, edit.new, false)
 		if err != nil {
-			return "", 0, fmt.Errorf("apply fuzzy edits to %s: %w", rel, err)
+			var ee *mkedit.Error
+			if errors.As(err, &ee) {
+				switch ee.Kind {
+				case "not_found":
+					return "", 0, &editTargetError{EditIndex: i, Kind: "not_found", Needle: edit.old, Rel: rel}
+				case "ambiguous":
+					return "", 0, &editTargetError{EditIndex: i, Kind: "ambiguous", Needle: edit.old, Occurrences: ee.Occurrences, Rel: rel}
+				}
+			}
+			return "", 0, fmt.Errorf("edits[%d] in %s: %w", i, rel, err)
 		}
-	} else {
-		newContent = applyTextReplacements(base, replacements, 0)
+		content = out
+		applied++
 	}
-
-	final := bom + restoreLineEndings(newContent, ending)
-	if final == src {
+	if applied == 0 {
 		return src, 0, nil
 	}
-	return final, len(active), nil
+	return bom + content, applied, nil
 }
 
 // normalizeFuzzy mirrors pi.dev's normalizeForFuzzyMatch: NFKC + smart quotes
