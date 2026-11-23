@@ -9,7 +9,10 @@
 // OpenCode edit semantics (edit).
 package modelkit
 
-import "context"
+import (
+	"context"
+	"encoding/base64"
+)
 
 // Role of a message in a conversation.
 type Role string
@@ -44,6 +47,37 @@ type Message struct {
 	Name       string
 	// Reasoning carries provider reasoning/thinking text when present.
 	Reasoning string
+	// Parts carries multimodal content segments (text/image) for user
+	// messages. Drivers project them to each protocol's native image form:
+	// OpenAI Chat image_url data URLs, Responses input_image, Anthropic
+	// image sources and Gemini inline_data. Empty means text-only Content.
+	Parts []Part
+}
+
+// Part is one multimodal segment of a Message.
+type Part struct {
+	Type      string // "text" or "image"
+	Text      string // for Type == "text"
+	ImageMime string // for Type == "image", e.g. "image/png"
+	ImageData string // for Type == "image", base64-encoded bytes (no data: prefix)
+}
+
+// TextPart builds a text segment.
+func TextPart(text string) Part { return Part{Type: "text", Text: text} }
+
+// ImagePart builds an image segment from raw bytes.
+func ImagePart(mime string, data []byte) Part {
+	return Part{Type: "image", ImageMime: mime, ImageData: base64.StdEncoding.EncodeToString(data)}
+}
+
+// HasImages reports whether the message carries at least one image segment.
+func (m Message) HasImages() bool {
+	for _, p := range m.Parts {
+		if p.Type == "image" && p.ImageData != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // ToolDef declares a tool the model may call. Parameters is a JSON Schema

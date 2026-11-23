@@ -62,8 +62,16 @@ func (d *Gemini) buildBody(req modelkit.Request) map[string]any {
 			}
 			contents = append(contents, map[string]any{"role": "model", "parts": parts})
 		default:
+			parts := []map[string]any{{"text": m.Content}}
+			for _, part := range m.Parts {
+				if part.Type == "image" && part.ImageData != "" {
+					parts = append(parts, map[string]any{
+						"inline_data": map[string]any{"mime_type": part.ImageMime, "data": part.ImageData},
+					})
+				}
+			}
 			contents = append(contents, map[string]any{
-				"role": "user", "parts": []map[string]any{{"text": m.Content}},
+				"role": "user", "parts": parts,
 			})
 		}
 	}

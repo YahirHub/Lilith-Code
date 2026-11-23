@@ -56,9 +56,19 @@ func (d *Anthropic) buildBody(req modelkit.Request) map[string]any {
 			}
 			msgs = append(msgs, map[string]any{"role": "assistant", "content": blocks})
 		default:
+			blocks := []map[string]any{{"type": "text", "text": m.Content}}
+			for _, part := range m.Parts {
+				if part.Type == "image" && part.ImageData != "" {
+					blocks = append(blocks, map[string]any{
+						"type": "image",
+						"source": map[string]any{
+							"type": "base64", "media_type": part.ImageMime, "data": part.ImageData,
+						},
+					})
+				}
+			}
 			msgs = append(msgs, map[string]any{
-				"role":    "user",
-				"content": []map[string]any{{"type": "text", "text": m.Content}},
+				"role": "user", "content": blocks,
 			})
 		}
 	}

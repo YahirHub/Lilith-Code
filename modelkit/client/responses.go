@@ -27,14 +27,24 @@ func (d *OpenAIResponses) buildBody(req modelkit.Request) map[string]any {
 				"type": "function_call_output", "call_id": m.ToolCallID, "output": m.Content,
 			})
 		default:
-			if m.Content != "" || len(m.ToolCalls) == 0 {
+			if m.Content != "" || len(m.ToolCalls) == 0 || m.HasImages() {
 				partType := "input_text"
 				if m.Role == modelkit.RoleAssistant {
 					partType = "output_text"
 				}
+				content := []map[string]any{{"type": partType, "text": m.Content}}
+				if m.Role != modelkit.RoleAssistant {
+					for _, part := range m.Parts {
+						if part.Type == "image" && part.ImageData != "" {
+							content = append(content, map[string]any{
+								"type": "input_image", "image_url": "data:" + part.ImageMime + ";base64," + part.ImageData,
+							})
+						}
+					}
+				}
 				input = append(input, map[string]any{
 					"type": "message", "role": string(m.Role),
-					"content": []map[string]any{{"type": partType, "text": m.Content}},
+					"content": content,
 				})
 			}
 			for _, tc := range m.ToolCalls {

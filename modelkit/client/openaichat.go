@@ -23,7 +23,7 @@ func NewOpenAICompatible(cfg Config) *OpenAIChat { return &OpenAIChat{Config: cf
 
 type chatMessage struct {
 	Role             string         `json:"role"`
-	Content          string         `json:"content,omitempty"`
+	Content          any            `json:"content,omitempty"`
 	ReasoningContent string         `json:"reasoning_content,omitempty"`
 	ToolCalls        []chatToolCall `json:"tool_calls,omitempty"`
 	ToolCallID       string         `json:"tool_call_id,omitempty"`
@@ -45,6 +45,21 @@ func (d *OpenAIChat) buildBody(req modelkit.Request) map[string]any {
 	msgs := make([]chatMessage, 0, len(req.Messages))
 	for _, m := range req.Messages {
 		cm := chatMessage{Role: string(m.Role), Content: m.Content, ReasoningContent: m.Reasoning, ToolCallID: m.ToolCallID, Name: m.Name}
+		if m.HasImages() {
+			content := make([]any, 0, len(m.Parts)+1)
+			if m.Content != "" {
+				content = append(content, map[string]any{"type": "text", "text": m.Content})
+			}
+			for _, part := range m.Parts {
+				if part.Type == "image" {
+					content = append(content, map[string]any{
+						"type":      "image_url",
+						"image_url": map[string]any{"url": "data:" + part.ImageMime + ";base64," + part.ImageData},
+					})
+				}
+			}
+			cm.Content = content
+		}
 		for _, tc := range m.ToolCalls {
 			cm.ToolCalls = append(cm.ToolCalls, chatToolCall{
 				ID: tc.ID, Type: "function",

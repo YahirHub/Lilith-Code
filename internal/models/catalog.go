@@ -16,6 +16,10 @@ type Spec struct {
 	MaxContext int
 	// MaxOutput es el tope de salida cuando el proveedor lo documenta.
 	MaxOutput int
+	// Vision indica que el modelo acepta imágenes como entrada (en models.dev:
+	// modalities.input incluye "image"). SupportsVision combina este flag con
+	// reglas por familia para los modelos que aún no lo declaran aquí.
+	Vision bool
 }
 
 // DefaultMaxContext se usa cuando no hay ninguna coincidencia.
