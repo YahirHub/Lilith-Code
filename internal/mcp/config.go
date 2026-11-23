@@ -19,6 +19,20 @@ type ServerConfig struct {
 	Env     map[string]string `json:"env,omitempty"`
 	URL     string            `json:"url,omitempty"`
 	Headers map[string]string `json:"headers,omitempty"`
+	// Cwd is the working directory for stdio servers (the local `cwd` of the lilith.json mcp schema).
+	Cwd string `json:"cwd,omitempty"`
+	// Disabled keeps a server configured without connecting it. OpenCode v1
+	// spells this as "enabled": false; v2 uses "disabled": true. Both parse
+	// into this field (see lilith_config.go).
+	Disabled bool `json:"disabled,omitempty"`
+	// TimeoutMs bounds startup/discovery for this server in milliseconds
+	// (OpenCode's timeout, numeric form or {startup,...} object; the startup
+	// value wins when an object is given).
+	TimeoutMs int `json:"timeout_ms,omitempty"`
+	// OAuth marks a remote server that requires OAuth (OpenCode's `oauth`
+	// object or true). Lilith parses and reports it explicitly instead of
+	// silently ignoring the requirement; see Runtime.Connect.
+	OAuth bool `json:"oauth,omitempty"`
 }
 
 type fileConfig struct {

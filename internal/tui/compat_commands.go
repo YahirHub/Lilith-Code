@@ -38,7 +38,7 @@ func (m *ChatModel) runMCPCommand(args string) uikit.Cmd {
 		return m.connectMCP()
 	}
 	if m.mcpRuntime == nil {
-		m.AddSystem("MCP: no hay servidores conectados. Configura ~/.claude.json o .mcp.json; los archivos del proyecto requieren confianza.")
+		m.AddSystem("MCP: no hay servidores conectados. Configura ~/.claude.json, .mcp.json o la sección mcp de lilith.json (en ~/.li/ o en el .li/ del proyecto); los archivos del proyecto requieren confianza.")
 		return nil
 	}
 	all := m.mcpRuntime.Tools()

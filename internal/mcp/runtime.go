@@ -58,17 +58,30 @@ func (r *Runtime) Connect(ctx context.Context, configs map[string]ServerConfig) 
 	sortStrings(names)
 	for _, name := range names {
 		cfg := configs[name]
+		if cfg.Disabled {
+			continue
+		}
+		if cfg.OAuth {
+			errs = append(errs, fmt.Errorf("mcp %s: el servidor requiere OAuth (configuración estilo OpenCode); Lilith aún no implementa ese flujo, conéctalo con headers o quita `oauth` de la configuración", name))
+			continue
+		}
 		c, err := newClient(cfg)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("mcp %s: %w", name, err))
 			continue
 		}
-		if err = c.Initialize(ctx); err != nil {
+		sctx := ctx
+		if cfg.TimeoutMs > 0 {
+			var cancel context.CancelFunc
+			sctx, cancel = context.WithTimeout(ctx, time.Duration(cfg.TimeoutMs)*time.Millisecond)
+			defer cancel()
+		}
+		if err = c.Initialize(sctx); err != nil {
 			_ = c.Close()
 			errs = append(errs, fmt.Errorf("mcp %s initialize: %w", name, err))
 			continue
 		}
-		ts, err := c.ListTools(ctx)
+		ts, err := c.ListTools(sctx)
 		if err != nil {
 			_ = c.Close()
 			errs = append(errs, fmt.Errorf("mcp %s tools/list: %w", name, err))
@@ -277,6 +290,9 @@ func (c *stdioClient) start(ctx context.Context) error {
 		return errors.New("stdio command is empty")
 	}
 	cmd := exec.Command(c.cfg.Command, c.cfg.Args...)
+	if strings.TrimSpace(c.cfg.Cwd) != "" {
+		cmd.Dir = c.cfg.Cwd
+	}
 	env := os.Environ()
 	for k, v := range c.cfg.Env {
 		env = append(env, k+"="+os.ExpandEnv(v))

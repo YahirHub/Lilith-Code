@@ -1,0 +1,23 @@
+{
+  "mcp": {
+    "everything": {
+      "type": "local",
+      "command": ["npx", "-y", "@modelcontextprotocol/server-everything"],
+      "cwd": ".",
+      "environment": {
+        "LOG_LEVEL": "info",
+        "MCP_API_KEY": "{env:MCP_API_KEY}"
+      },
+      "enabled": true,
+      "timeout": 30000
+    },
+    "remote-docs": {
+      "type": "remote",
+      "url": "https://mcp.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer {env:DOCS_TOKEN}"
+      },
+      "enabled": true
+    }
+  }
+}

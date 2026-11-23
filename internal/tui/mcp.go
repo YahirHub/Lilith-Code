@@ -56,7 +56,12 @@ func (m *ChatModel) connectMCP() uikit.Cmd {
 		m.mcpSignature = ""
 		return nil
 	}
-	configs := mcp.LoadClaudeConfig(m.ctx.ConfigDir, m.project, config.IsProjectTrusted(settings, m.project))
+	trusted := config.IsProjectTrusted(settings, m.project)
+	configs := mcp.LoadClaudeConfig(m.ctx.ConfigDir, m.project, trusted)
+	// Configuración MCP propia de Lilith: la sección `mcp` de lilith.json
+	// en su carpeta de configuración (esquema similar al de OpenCode) se
+	// fusiona y gana en colisiones de nombre.
+	mcp.Merge(configs, mcp.LoadLilithConfig(m.ctx.ConfigDir, m.project, trusted))
 	mcp.Merge(configs, m.loadClaudePluginMCP())
 	sig := mcpConfigSignature(configs)
 	if sig == m.mcpSignature && m.mcpRuntime != nil {
