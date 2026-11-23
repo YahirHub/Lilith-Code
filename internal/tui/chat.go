@@ -3174,7 +3174,6 @@ func (m *ChatModel) Update(msg uikit.Msg) (uikit.Model, uikit.Cmd) {
 		m.runningCalls = nil
 		if len(v.materialized) > 0 {
 			m.activeTools = m.rememberToolsForMode(m.turnAgentMode, append(m.activeTools, v.materialized...))
-			m.drainToolMedia()
 			m.activeTools = tools.FilterAvailable(m.activeTools, m.toolEnv("", m.turnAgentMode))
 			m.invalidateContextUsage()
 		}
@@ -3199,6 +3198,13 @@ func (m *ChatModel) Update(msg uikit.Msg) (uikit.Model, uikit.Cmd) {
 			}
 		}
 		m.appendHistory(v.results...)
+		// El media producido por las tools de este paso (p. ej. la imagen de
+		// un read con vision) entra DESPUES de los resultados tool: si el
+		// mensaje user con la imagen queda entre el assistant tool_call y su
+		// mensaje tool, el emparejamiento tool_call/tool se rompe y la imagen
+		// se pierde en la practica. Orden resultante: user -> assistant
+		// (tool_calls) -> tool(result) -> user(imagen).
+		m.drainToolMedia()
 		m.toolFallback = summarizeToolResults(v.results)
 		if v.todoChanged {
 			m.invalidateContextUsage()
