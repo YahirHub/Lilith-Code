@@ -13,6 +13,7 @@ import (
 	"github.com/lilith/li/internal/config"
 	"github.com/lilith/li/internal/interaction"
 	"github.com/lilith/li/internal/logx"
+	"github.com/lilith/li/internal/models"
 	"github.com/lilith/li/internal/platformargs"
 	"github.com/lilith/li/internal/providers"
 	"github.com/lilith/li/internal/providers/openai"
@@ -87,6 +88,9 @@ func runTUI(_ *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	// Catálogo models.dev: snapshot embebido + caché local, con refresco
+	// en segundo plano. Sin red degrada a la tabla estática.
+	models.InitModelsDev(dir)
 	firstRun := settings.OnboardingVersion < config.CurrentOnboardingVersion
 
 	provCfg, err := providers.LoadWithBundled(dir)

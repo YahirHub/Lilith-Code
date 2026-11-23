@@ -210,10 +210,16 @@ func Lookup(id string) (Spec, bool) {
 	if n == "" {
 		return Spec{}, false
 	}
+	if spec, ok := overlayExact(n); ok {
+		return spec, true
+	}
 	for _, spec := range Catalog {
 		if spec.Key == n {
 			return spec, true
 		}
+	}
+	if spec, ok := overlayContains(n); ok {
+		return spec, true
 	}
 	best := Spec{}
 	found := false
