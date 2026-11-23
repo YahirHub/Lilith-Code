@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -144,6 +145,9 @@ func projectGemini(v any) any {
 }
 
 type geminiChunk struct {
+	Error *struct {
+		Message string `json:"message"`
+	} `json:"error,omitempty"`
 	Candidates []struct {
 		Content struct {
 			Parts []struct {
@@ -168,15 +172,20 @@ func (d *Gemini) Stream(ctx context.Context, req modelkit.Request) (<-chan model
 	if err != nil {
 		return nil, err
 	}
-	return stream(ctx, func(out chan<- modelkit.Chunk) string {
+	return stream(ctx, func(out chan<- modelkit.Chunk) (string, error) {
 		defer resp.Body.Close()
 		acc := toolstream.New[int]()
 		finish := "STOP"
 		counter := 0
-		scanSSE(resp.Body, func(data string) bool {
+		var streamErr error
+		scanErr := scanSSE(resp.Body, func(data string) bool {
 			var chunk geminiChunk
 			if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 				return true
+			}
+			if chunk.Error != nil {
+				streamErr = errors.New(chunk.Error.Message)
+				return false
 			}
 			for _, cand := range chunk.Candidates {
 				if cand.FinishReason != "" {
@@ -208,7 +217,17 @@ func (d *Gemini) Stream(ctx context.Context, req modelkit.Request) (<-chan model
 			}
 			return true
 		})
-		return finish
+		if streamErr != nil {
+			return "", streamErr
+		}
+		if scanErr != nil {
+			return "", scanErr
+		}
+		// Gemini has no terminal marker distinct from finishReason, and a
+		// clean EOF after content is a normal end for this protocol (some
+		// gateways close right after a functionCall chunk). Unlike Chat
+		// Completions, a missing finishReason is not treated as truncation.
+		return finish, nil
 	})
 }
 

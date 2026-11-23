@@ -3,6 +3,8 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"strings"
 
 	"github.com/ThowiLabs/modelkit"
@@ -101,8 +103,11 @@ func (d *Anthropic) buildBody(req modelkit.Request) map[string]any {
 }
 
 type anthropicEvent struct {
-	Type         string `json:"type"`
-	Index        int    `json:"index"`
+	Type  string `json:"type"`
+	Index int    `json:"index"`
+	Error *struct {
+		Message string `json:"message"`
+	} `json:"error,omitempty"`
 	ContentBlock *struct {
 		Type  string          `json:"type"`
 		ID    string          `json:"id"`
@@ -128,16 +133,25 @@ func (d *Anthropic) Stream(ctx context.Context, req modelkit.Request) (<-chan mo
 	if err != nil {
 		return nil, err
 	}
-	return stream(ctx, func(out chan<- modelkit.Chunk) string {
+	return stream(ctx, func(out chan<- modelkit.Chunk) (string, error) {
 		defer resp.Body.Close()
 		acc := toolstream.New[int]()
 		finish := "stop"
-		scanSSE(resp.Body, func(data string) bool {
+		terminal := false
+		var streamErr error
+		scanErr := scanSSE(resp.Body, func(data string) bool {
 			var ev anthropicEvent
 			if err := json.Unmarshal([]byte(data), &ev); err != nil {
 				return true
 			}
 			switch ev.Type {
+			case "error":
+				if ev.Error != nil {
+					streamErr = errors.New(ev.Error.Message)
+				} else {
+					streamErr = errors.New("anthropic stream error")
+				}
+				return false
 			case "content_block_start":
 				if ev.ContentBlock != nil && ev.ContentBlock.Type == "tool_use" {
 					acc.Start(ev.Index, ev.ContentBlock.ID, ev.ContentBlock.Name, "")
@@ -169,6 +183,7 @@ func (d *Anthropic) Stream(ctx context.Context, req modelkit.Request) (<-chan mo
 					finish = ev.Delta.StopReason
 				}
 			case "message_stop":
+				terminal = true
 				calls, errs := acc.FinishAll()
 				for _, c := range calls {
 					call := c
@@ -182,7 +197,16 @@ func (d *Anthropic) Stream(ctx context.Context, req modelkit.Request) (<-chan mo
 			}
 			return true
 		})
-		return finish
+		if streamErr != nil {
+			return "", streamErr
+		}
+		if scanErr != nil {
+			return "", scanErr
+		}
+		if !terminal {
+			return "", io.ErrUnexpectedEOF
+		}
+		return finish, nil
 	})
 }
 

@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"io"
 
 	"github.com/ThowiLabs/modelkit"
 	"github.com/ThowiLabs/modelkit/toolstream"
@@ -103,10 +104,11 @@ func (d *OpenAIResponses) Stream(ctx context.Context, req modelkit.Request) (<-c
 	if err != nil {
 		return nil, err
 	}
-	return stream(ctx, func(out chan<- modelkit.Chunk) string {
+	return stream(ctx, func(out chan<- modelkit.Chunk) (string, error) {
 		defer resp.Body.Close()
 		acc := toolstream.New[string]()
 		finish := "stop"
+		terminal := false
 		flushOne := func(key string, final *string) bool {
 			call, ok, ferr := acc.Finish(key, final)
 			if ferr != nil {
@@ -119,7 +121,7 @@ func (d *OpenAIResponses) Stream(ctx context.Context, req modelkit.Request) (<-c
 			}
 			return true
 		}
-		scanSSE(resp.Body, func(data string) bool {
+		scanErr := scanSSE(resp.Body, func(data string) bool {
 			var ev responsesEvent
 			if err := json.Unmarshal([]byte(data), &ev); err != nil {
 				return true
@@ -145,6 +147,7 @@ func (d *OpenAIResponses) Stream(ctx context.Context, req modelkit.Request) (<-c
 					return flushOne(ev.Item.ID, &args)
 				}
 			case "response.completed", "response.incomplete", "response.failed":
+				terminal = true
 				calls, errs := acc.FinishAll()
 				for _, c := range calls {
 					call := c
@@ -161,7 +164,13 @@ func (d *OpenAIResponses) Stream(ctx context.Context, req modelkit.Request) (<-c
 			}
 			return true
 		})
-		return finish
+		if scanErr != nil {
+			return "", scanErr
+		}
+		if !terminal {
+			return "", io.ErrUnexpectedEOF
+		}
+		return finish, nil
 	})
 }
 

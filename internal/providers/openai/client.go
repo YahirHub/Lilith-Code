@@ -174,17 +174,6 @@ func (c *Client) partialResponseIdleTimeout() time.Duration {
 }
 
 type chatChoice struct {
-	Delta struct {
-		Content          string            `json:"content"`
-		ReasoningContent string            `json:"reasoning_content"`
-		Reasoning        string            `json:"reasoning"`
-		Thinking         string            `json:"thinking"`
-		Analysis         string            `json:"analysis"`
-		Thought          string            `json:"thought"`
-		ReasoningDetails []reasoningDetail `json:"reasoning_details"`
-		Role             string            `json:"role"`
-		ToolCalls        []deltaToolCall   `json:"tool_calls"`
-	} `json:"delta"`
 	Message struct {
 		Content          string            `json:"content"`
 		ReasoningContent string            `json:"reasoning_content"`
@@ -232,16 +221,6 @@ func visibleReasoning(content, reasoning, thinking, analysis, thought string, de
 		b.WriteString(part)
 	}
 	return b.String()
-}
-
-type deltaToolCall struct {
-	Index    int    `json:"index"`
-	ID       string `json:"id"`
-	Type     string `json:"type"`
-	Function struct {
-		Name      string `json:"name"`
-		Arguments string `json:"arguments"`
-	} `json:"function"`
 }
 
 type chatResponse struct {
@@ -624,12 +603,20 @@ func (c *Client) do(ctx context.Context, req Request, out *countingSink) error {
 	if IsCodexProvider(req.Provider) {
 		return c.streamCodex(ctx, req, out)
 	}
-	stream := req.Stream && !req.Provider.UseNonStreaming
+	if req.Stream && !req.Provider.UseNonStreaming {
+		// The generic route is served by the modelkit drivers since
+		// phase 3 (see modelkit.go): OpenAI Chat / Responses, Anthropic
+		// Messages, Gemini and OpenAI-compatible, selected by
+		// Provider.Transport. The non-streaming path below stays for
+		// providers that reject SSE (UseNonStreaming or Stream=false
+		// one-shot calls): the drivers are streaming-only by design.
+		return c.streamViaModelkit(ctx, req, out)
+	}
 
 	body := map[string]any{
 		"model":    req.Model,
 		"messages": req.Messages,
-		"stream":   stream,
+		"stream":   false,
 	}
 	if strings.TrimSpace(req.ReasoningEffort) != "" {
 		body["reasoning_effort"] = strings.TrimSpace(req.ReasoningEffort)
@@ -677,139 +664,38 @@ func (c *Client) do(ctx context.Context, req Request, out *countingSink) error {
 		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(data)))
 	}
 
-	if !stream {
-		var raw chatResponse
-		if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+	var raw chatResponse
+	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+		return err
+	}
+	if raw.Error != nil {
+		return errors.New(raw.Error.Message)
+	}
+	if raw.Message != "" && len(raw.Choices) == 0 {
+		return errors.New(raw.Message)
+	}
+	if len(raw.Choices) > 0 {
+		choice := raw.Choices[0]
+		reasoning := visibleReasoning(choice.Message.ReasoningContent, choice.Message.Reasoning, choice.Message.Thinking, choice.Message.Analysis, choice.Message.Thought, choice.Message.ReasoningDetails)
+		thinkingActive := false
+		structuredSeen := reasoning != ""
+		if structuredSeen {
+			out.send(Chunk{Thinking: reasoning})
+			thinkingActive = true
+		}
+
+		var parser reasoningStreamParser
+		pieces := append(parser.Feed(choice.Message.Content), parser.Flush()...)
+		if err := emitReasoningPieces(ctx, out, pieces, structuredSeen, &thinkingActive); err != nil {
 			return err
 		}
-		if raw.Error != nil {
-			return errors.New(raw.Error.Message)
+		if thinkingActive {
+			out.send(Chunk{ThinkingDone: true})
+			thinkingActive = false
 		}
-		if raw.Message != "" && len(raw.Choices) == 0 {
-			return errors.New(raw.Message)
+		if len(choice.Message.ToolCalls) > 0 {
+			out.send(Chunk{ToolCalls: SanitizeToolCalls(choice.Message.ToolCalls)})
 		}
-		if len(raw.Choices) > 0 {
-			choice := raw.Choices[0]
-			reasoning := visibleReasoning(choice.Message.ReasoningContent, choice.Message.Reasoning, choice.Message.Thinking, choice.Message.Analysis, choice.Message.Thought, choice.Message.ReasoningDetails)
-			thinkingActive := false
-			structuredSeen := reasoning != ""
-			if structuredSeen {
-				out.send(Chunk{Thinking: reasoning})
-				thinkingActive = true
-			}
-
-			var parser reasoningStreamParser
-			pieces := append(parser.Feed(choice.Message.Content), parser.Flush()...)
-			if err := emitReasoningPieces(ctx, out, pieces, structuredSeen, &thinkingActive); err != nil {
-				return err
-			}
-			if thinkingActive {
-				out.send(Chunk{ThinkingDone: true})
-				thinkingActive = false
-			}
-			if len(choice.Message.ToolCalls) > 0 {
-				out.send(Chunk{ToolCalls: SanitizeToolCalls(choice.Message.ToolCalls)})
-			}
-		}
-		return nil
-	}
-
-	pending := map[int]*ToolCall{}
-	var pendingOrder []int
-	var parser reasoningStreamParser
-	thinkingActive := false
-	structuredSeen := false
-	terminalSeen := false
-	err = scanResponseLines(ctx, resp.Body, c.streamIdleTimeout(), func(line []byte) error {
-		if len(line) == 0 || !bytes.HasPrefix(line, []byte("data:")) {
-			return nil
-		}
-		payload := bytes.TrimSpace(line[5:])
-		if bytes.Equal(payload, []byte("[DONE]")) {
-			terminalSeen = true
-			return errSSEDone
-		}
-		var raw chatResponse
-		if err := json.Unmarshal(payload, &raw); err != nil {
-			return nil
-		}
-		if raw.Error != nil {
-			return errors.New(raw.Error.Message)
-		}
-		if raw.Message != "" && len(raw.Choices) == 0 {
-			return errors.New(raw.Message)
-		}
-		if len(raw.Choices) == 0 {
-			return nil
-		}
-		choice := raw.Choices[0]
-		finished := strings.TrimSpace(choice.FinishReason) != ""
-		if finished {
-			terminalSeen = true
-		}
-		reasoning := visibleReasoning(choice.Delta.ReasoningContent, choice.Delta.Reasoning, choice.Delta.Thinking, choice.Delta.Analysis, choice.Delta.Thought, choice.Delta.ReasoningDetails)
-		if reasoning != "" {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			default:
-				out.send(Chunk{Thinking: reasoning})
-				thinkingActive = true
-				structuredSeen = true
-			}
-		}
-		for _, tc := range choice.Delta.ToolCalls {
-			acc, ok := pending[tc.Index]
-			if !ok {
-				acc = &ToolCall{Type: "function", Index: tc.Index}
-				pending[tc.Index] = acc
-				pendingOrder = append(pendingOrder, tc.Index)
-			}
-			if tc.ID != "" {
-				acc.ID = tc.ID
-			}
-			if tc.Function.Name != "" {
-				acc.Function.Name = tc.Function.Name
-			}
-			acc.Function.Arguments += tc.Function.Arguments
-		}
-		if len(choice.Delta.ToolCalls) > 0 {
-			if thinkingActive {
-				out.send(Chunk{ThinkingDone: true})
-				thinkingActive = false
-			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			default:
-				out.send(Chunk{ToolCalls: snapshotCalls(pending, pendingOrder), Partial: true})
-			}
-		}
-		if choice.Delta.Content != "" {
-			if err := emitReasoningPieces(ctx, out, parser.Feed(choice.Delta.Content), structuredSeen, &thinkingActive); err != nil {
-				return err
-			}
-		}
-		if finished {
-			return errSSEDone
-		}
-		return nil
-	})
-	if err != nil && !errors.Is(err, errSSEDone) {
-		return err
-	}
-	if !terminalSeen {
-		return io.ErrUnexpectedEOF
-	}
-
-	if err := emitReasoningPieces(ctx, out, parser.Flush(), structuredSeen, &thinkingActive); err != nil {
-		return err
-	}
-	if thinkingActive {
-		out.send(Chunk{ThinkingDone: true})
-	}
-	if len(pendingOrder) > 0 {
-		out.send(Chunk{ToolCalls: SanitizeToolCalls(snapshotCalls(pending, pendingOrder))})
 	}
 	return nil
 }
@@ -839,15 +725,6 @@ func emitReasoningPieces(ctx context.Context, out *countingSink, pieces []reason
 		out.send(Chunk{Delta: piece.Text})
 	}
 	return nil
-}
-
-// snapshotCalls copia el estado actual de las tool calls acumuladas.
-func snapshotCalls(pending map[int]*ToolCall, order []int) []ToolCall {
-	calls := make([]ToolCall, 0, len(order))
-	for _, idx := range order {
-		calls = append(calls, *pending[idx])
-	}
-	return calls
 }
 
 // ListModels attempts to discover models exposed by the provider's catalog endpoint.

@@ -3,6 +3,8 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"strings"
 
 	"github.com/ThowiLabs/modelkit"
@@ -101,11 +103,21 @@ func (d *OpenAIChat) buildBody(req modelkit.Request) map[string]any {
 }
 
 type chatStreamChunk struct {
+	Error *struct {
+		Message string `json:"message"`
+	} `json:"error,omitempty"`
+	// Some gateways report errors as a flat {"message": "..."} object
+	// instead of the {"error": {...}} wrapper.
+	Message string `json:"message,omitempty"`
 	Choices []struct {
 		Delta struct {
-			Content          string `json:"content"`
-			ReasoningContent string `json:"reasoning_content"`
-			Reasoning        string `json:"reasoning"`
+			Content          string                `json:"content"`
+			ReasoningContent string                `json:"reasoning_content"`
+			Reasoning        string                `json:"reasoning"`
+			Thinking         string                `json:"thinking"`
+			Analysis         string                `json:"analysis"`
+			Thought          string                `json:"thought"`
+			ReasoningDetails []chatReasoningDetail `json:"reasoning_details"`
 			ToolCalls        []struct {
 				Index    int    `json:"index"`
 				ID       string `json:"id"`
@@ -129,31 +141,40 @@ func (d *OpenAIChat) Stream(ctx context.Context, req modelkit.Request) (<-chan m
 	if err != nil {
 		return nil, err
 	}
-	return stream(ctx, func(out chan<- modelkit.Chunk) string {
+	return stream(ctx, func(out chan<- modelkit.Chunk) (string, error) {
 		defer resp.Body.Close()
 		acc := toolstream.New[int]()
 		finish := ""
-		scanSSE(resp.Body, func(data string) bool {
+		terminal := false
+		var streamErr error
+		scanErr := scanSSE(resp.Body, func(data string) bool {
 			if data == "[DONE]" {
+				terminal = true
 				return false
 			}
 			var chunk chatStreamChunk
 			if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 				return true
 			}
+			if chunk.Error != nil {
+				streamErr = errors.New(chunk.Error.Message)
+				return false
+			}
+			if chunk.Message != "" && len(chunk.Choices) == 0 {
+				streamErr = errors.New(chunk.Message)
+				return false
+			}
 			for _, choice := range chunk.Choices {
 				if choice.FinishReason != "" {
 					finish = choice.FinishReason
+					terminal = true
 				}
 				if choice.Delta.Content != "" {
 					if !emit(ctx, out, modelkit.Chunk{Kind: modelkit.ChunkText, Text: choice.Delta.Content}) {
 						return false
 					}
 				}
-				reasoning := choice.Delta.ReasoningContent
-				if reasoning == "" {
-					reasoning = choice.Delta.Reasoning
-				}
+				reasoning := deltaReasoning(choice.Delta.ReasoningContent, choice.Delta.Reasoning, choice.Delta.Thinking, choice.Delta.Analysis, choice.Delta.Thought, choice.Delta.ReasoningDetails)
 				if reasoning != "" {
 					if !emit(ctx, out, modelkit.Chunk{Kind: modelkit.ChunkReasoning, Text: reasoning}) {
 						return false
@@ -167,6 +188,17 @@ func (d *OpenAIChat) Stream(ctx context.Context, req modelkit.Request) (<-chan m
 			}
 			return true
 		})
+		if streamErr != nil {
+			return "", streamErr
+		}
+		if scanErr != nil {
+			return "", scanErr
+		}
+		if !terminal {
+			// The connection ended without [DONE] or a finish_reason:
+			// the generation was cut, it did not complete.
+			return "", io.ErrUnexpectedEOF
+		}
 		// No per-tool stop events exist in this protocol: close everything.
 		calls, errs := acc.FinishAll()
 		for _, c := range calls {
@@ -181,8 +213,39 @@ func (d *OpenAIChat) Stream(ctx context.Context, req modelkit.Request) (<-chan m
 		if strings.TrimSpace(finish) == "" {
 			finish = "stop"
 		}
-		return finish
+		return finish, nil
 	})
+}
+
+// chatReasoningDetail is one entry of a reasoning_details array.
+type chatReasoningDetail struct {
+	Text    string `json:"text"`
+	Summary string `json:"summary"`
+	Content string `json:"content"`
+}
+
+// deltaReasoning merges the reasoning aliases OpenAI-compatible gateways
+// use. Exactly one scalar wins to avoid duplicating tokens when a gateway
+// sends several aliases at once; reasoning_details are only used when no
+// scalar is present, concatenating each detail's text (or summary/content).
+func deltaReasoning(content, reasoning, thinking, analysis, thought string, details []chatReasoningDetail) string {
+	for _, candidate := range []string{content, reasoning, thinking, analysis, thought} {
+		if candidate != "" {
+			return candidate
+		}
+	}
+	var b strings.Builder
+	for _, detail := range details {
+		part := detail.Text
+		if part == "" {
+			part = detail.Summary
+		}
+		if part == "" {
+			part = detail.Content
+		}
+		b.WriteString(part)
+	}
+	return b.String()
 }
 
 var _ modelkit.Driver = (*OpenAIChat)(nil)

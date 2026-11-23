@@ -73,14 +73,28 @@ func (c Config) post(ctx context.Context, url string, body any, auth map[string]
 	if resp.StatusCode >= 300 {
 		defer resp.Body.Close()
 		excerpt, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("modelkit: POST %s: %s: %s", url, resp.Status, strings.TrimSpace(string(excerpt)))
+		return nil, &HTTPError{URL: url, Status: resp.Status, StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(excerpt))}
 	}
 	return resp, nil
 }
 
+// HTTPError is a non-2xx provider response. It lets callers recover the
+// status code and body programmatically instead of parsing Error text.
+type HTTPError struct {
+	URL        string
+	Status     string // e.g. "400 Bad Request"
+	StatusCode int
+	Body       string
+}
+
+func (e *HTTPError) Error() string {
+	return fmt.Sprintf("modelkit: POST %s: %s: %s", e.URL, e.Status, e.Body)
+}
+
 // scanSSE dispatches each SSE event's joined data payload to fn until EOF
-// or fn returns false.
-func scanSSE(r io.Reader, fn func(data string) bool) {
+// or fn returns false. It returns the underlying read error, if any, so a
+// stream cut mid-flight is distinguishable from a clean end.
+func scanSSE(r io.Reader, fn func(data string) bool) error {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 	var data strings.Builder
@@ -96,7 +110,7 @@ func scanSSE(r io.Reader, fn func(data string) bool) {
 		line := sc.Text()
 		if line == "" {
 			if !flush() {
-				return
+				return nil
 			}
 			continue
 		}
@@ -110,15 +124,22 @@ func scanSSE(r io.Reader, fn func(data string) bool) {
 		}
 	}
 	flush()
+	return sc.Err()
 }
 
 // stream runs fn in a goroutine feeding out; fn emits chunks and returns the
-// terminal finish reason. Errors become ChunkError.
-func stream(ctx context.Context, fn func(out chan<- modelkit.Chunk) string) (<-chan modelkit.Chunk, error) {
+// terminal finish reason. If fn returns an error, the stream ends with a
+// ChunkError instead of ChunkDone: a truncated or failed stream must never
+// look like a completed generation.
+func stream(ctx context.Context, fn func(out chan<- modelkit.Chunk) (string, error)) (<-chan modelkit.Chunk, error) {
 	out := make(chan modelkit.Chunk, 32)
 	go func() {
 		defer close(out)
-		finish := fn(out)
+		finish, err := fn(out)
+		if err != nil {
+			emitErr(ctx, out, err)
+			return
+		}
 		select {
 		case out <- modelkit.Chunk{Kind: modelkit.ChunkDone, FinishReason: finish}:
 		case <-ctx.Done():

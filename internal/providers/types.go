@@ -27,6 +27,15 @@ type TransportKind string
 const (
 	TransportOpenAI      TransportKind = "openai"
 	TransportCommandCode TransportKind = "commandcode"
+	// TransportResponses selects the OpenAI Responses API protocol
+	// (modelkit driver) instead of Chat Completions.
+	TransportResponses TransportKind = "responses"
+	// TransportAnthropic selects the Anthropic Messages protocol
+	// (modelkit driver): /v1/messages with x-api-key auth.
+	TransportAnthropic TransportKind = "anthropic"
+	// TransportGemini selects the Google Gemini generateContent protocol
+	// (modelkit driver): /v1beta/models/<model>:streamGenerateContent.
+	TransportGemini TransportKind = "gemini"
 )
 
 // CatalogKind selects how a provider model catalog is maintained. Empty/remote
