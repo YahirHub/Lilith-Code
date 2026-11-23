@@ -28,6 +28,17 @@ type Attachment struct {
 	Size     int64
 	Width    int
 	Height   int
+	// OriginalWidth/OriginalHeight are set only when LoadFile downscaled
+	// the image (see Downscale): they record the size the file had before
+	// reduction, while Width/Height describe the bytes in Data.
+	OriginalWidth  int
+	OriginalHeight int
+}
+
+// Resized reports whether the attachment's image bytes were downscaled
+// from a larger original (whose size is in OriginalWidth/OriginalHeight).
+func (a Attachment) Resized() bool {
+	return a.OriginalWidth > 0 && a.OriginalHeight > 0
 }
 
 // IsImage reports whether the attachment carries inline image bytes.
@@ -106,6 +117,11 @@ func LoadFile(path string) (Attachment, error) {
 		}
 		a.Data = data
 		a.Width, a.Height = Dimensions(data)
+		if out, ow, oh, nw, nh, ok := Downscale(data, a.MimeType); ok {
+			a.Data = out
+			a.OriginalWidth, a.OriginalHeight = ow, oh
+			a.Width, a.Height = nw, nh
+		}
 	}
 	return a, nil
 }

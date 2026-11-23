@@ -201,7 +201,10 @@ func init() {
 				if env.VisionCapable && env.AttachMedia != nil {
 					if att, aerr := media.LoadFile(full); aerr == nil && att.IsImage() {
 						env.AttachMedia(att)
-						return fmt.Sprintf("[image %s, %d bytes — attached as visual content: the model receives the image itself and can inspect it directly]", kind, len(data)), nil
+						if att.Resized() {
+							return fmt.Sprintf("[image %s, %d bytes — reduced from %dx%d to %dx%d before attaching (very large images degrade llama.cpp/mmproj backends) — attached as visual content: the model receives the image itself and can inspect it directly]", kind, len(att.Data), att.OriginalWidth, att.OriginalHeight, att.Width, att.Height), nil
+						}
+						return fmt.Sprintf("[image %s, %d bytes — attached as visual content: the model receives the image itself and can inspect it directly]", kind, len(att.Data)), nil
 					}
 				}
 				if env.VisionCapable {
