@@ -16,6 +16,7 @@ import (
 	ligoal "github.com/lilith/li/internal/goal"
 	"github.com/lilith/li/internal/interaction"
 	"github.com/lilith/li/internal/knowledge"
+	"github.com/lilith/li/internal/media"
 	planstate "github.com/lilith/li/internal/plan"
 	"github.com/lilith/li/internal/skills"
 	litodo "github.com/lilith/li/internal/todo"
@@ -31,6 +32,16 @@ type Env struct {
 	// that depend on user configuration (for example web_search) use it
 	// without exposing secrets to the model.
 	ConfigDir string
+	// ModelID identifies the model that will receive this turn's results.
+	ModelID string
+	// VisionCapable reports whether the active model accepts image input
+	// (models.SupportsVision). Capability-aware tools use it to decide
+	// between real multimodal delivery and explicit text fallbacks.
+	VisionCapable bool
+	// AttachMedia, when set, receives media produced by a tool (for example
+	// an image loaded by read_files) so the host can deliver it to the model
+	// as real multimodal content parts instead of a text placeholder.
+	AttachMedia func(media.Attachment)
 	// Materialize adds tool names to the active set (used by tool_search).
 	Materialize func(names []string)
 	// Skills is the already-discovered skill catalog for this session. Skill

@@ -15,6 +15,8 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	mkedit "modelkit/edit"
+
+	"github.com/lilith/li/internal/media"
 )
 
 // MaxFileBytes bounds what a single read injects into the context.
@@ -184,7 +186,18 @@ func init() {
 					continue
 				}
 				if kind := imageKind(full); kind != "" {
-					fmt.Fprintf(&b, "== %s ==\n[image %s, %d bytes — binary content not inlined; use extract_image_text to obtain OCR, spatial layout and coordinates]\n\n", p, kind, len(data))
+					if env.VisionCapable && env.AttachMedia != nil {
+						if att, aerr := media.LoadFile(full); aerr == nil && att.IsImage() {
+							env.AttachMedia(att)
+							fmt.Fprintf(&b, "== %s ==\n[image %s, %d bytes — attached as visual content: the model receives the image itself and can inspect it directly]\n\n", p, kind, len(data))
+							continue
+						}
+					}
+					if env.VisionCapable {
+						fmt.Fprintf(&b, "== %s ==\n[image %s, %d bytes — binary content not inlined; use extract_image_text to obtain OCR, spatial layout and coordinates]\n\n", p, kind, len(data))
+					} else {
+						fmt.Fprintf(&b, "== %s ==\n[image %s, %d bytes — NOT shown to the model: the active model (%s) has no vision access. Use extract_image_text to obtain OCR, spatial layout and coordinates, or switch to a vision-capable model.]\n\n", p, kind, len(data), env.ModelID)
+					}
 					continue
 				}
 				if isBinary(data) {
