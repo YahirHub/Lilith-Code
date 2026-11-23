@@ -350,3 +350,43 @@ func TestSecurityOpensDedicatedSSHRemoteScreenAndPersistsPreset(t *testing.T) {
 		t.Fatalf("Esc did not return to Security: open=%v focus=%q", m.sshSecurityOpen, m.focus)
 	}
 }
+
+func TestConfigShellSectionTogglesPortableTool(t *testing.T) {
+	ctx := testConfigContext(t)
+	m := &ConfigScreen{
+		ctx:      ctx,
+		settings: config.Defaults(),
+		section:  configSectionShell,
+		focus:    configSectionNavFocus,
+		search:   newSearchConfigState(ctx),
+	}
+	view := stripANSI(m.View())
+	for _, want := range []string{"Shell", "Shell portable", "awk", "[ON]"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("shell section missing %q:\n%s", want, view)
+		}
+	}
+	m.focus = "ptool:jq"
+	if view = stripANSI(m.View()); !strings.Contains(view, "jq") {
+		t.Fatalf("shell section must render the jq toggle when focused:\n%s", view)
+	}
+
+	next, _ := m.togglePortableTool("jq")
+	m = next.(*ConfigScreen)
+	if config.IsPortableToolEnabled(m.settings, "jq") {
+		t.Fatal("jq preference was not disabled")
+	}
+	persisted, err := config.Load(ctx.ConfigDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.IsPortableToolEnabled(persisted, "jq") {
+		t.Fatal("disabled jq preference was not persisted")
+	}
+	if !config.IsPortableToolEnabled(persisted, "sed") {
+		t.Fatal("sed must remain enabled")
+	}
+	if order := m.portableToolFocusOrder(); len(order) == 0 || order[len(order)-1] != "back" {
+		t.Fatalf("unexpected portable tool focus order: %v", order)
+	}
+}

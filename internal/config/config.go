@@ -32,6 +32,13 @@ type Settings struct {
 	// habilitada por defecto, incluidas las nuevas skills embebidas de una versión
 	// posterior.
 	DisabledSkills []string `json:"disabledSkills,omitempty"`
+	// DisabledPortableTools desactiva comandos individuales de la caja de
+	// herramientas Go de la shell portable (sed, awk, jq, curl, ...). Los
+	// nombres se normalizan a minúsculas y cualquier comando no listado queda
+	// habilitado por defecto. Un comando desactivado no ejecuta su handler
+	// Go: si existe un ejecutable nativo en PATH se usa ese, y si no, la
+	// shell lo reporta como desactivado por configuración.
+	DisabledPortableTools []string `json:"disabledPortableTools,omitempty"`
 	// ProjectInstructionsEnabled carga LILITH.md/LI.md. Es true por defecto para
 	// que un proyecto Lilith pueda llevar instrucciones sin configuración previa.
 	ProjectInstructionsEnabled bool `json:"projectInstructionsEnabled"`
@@ -105,6 +112,52 @@ func SetSkillEnabled(s *Settings, name string, enabled bool) {
 		s.DisabledSkills = append(s.DisabledSkills, existing)
 	}
 	sort.Strings(s.DisabledSkills)
+}
+
+// IsPortableToolEnabled reports whether a portable toolbox command is
+// allowed by settings. Commands are enabled by default; only names listed
+// in DisabledPortableTools are off.
+func IsPortableToolEnabled(s Settings, name string) bool {
+	name = strings.ToLower(strings.TrimSpace(name))
+	if name == "" {
+		return false
+	}
+	for _, disabled := range s.DisabledPortableTools {
+		if strings.EqualFold(strings.TrimSpace(disabled), name) {
+			return false
+		}
+	}
+	return true
+}
+
+// SetPortableToolEnabled updates the normalized disabled-portable-tools set.
+// Unknown names are valid so a preference survives toolbox changes between
+// versions and applies again when the command exists.
+func SetPortableToolEnabled(s *Settings, name string, enabled bool) {
+	if s == nil {
+		return
+	}
+	name = strings.ToLower(strings.TrimSpace(name))
+	if name == "" {
+		return
+	}
+	set := make(map[string]struct{}, len(s.DisabledPortableTools)+1)
+	for _, existing := range s.DisabledPortableTools {
+		existing = strings.ToLower(strings.TrimSpace(existing))
+		if existing != "" {
+			set[existing] = struct{}{}
+		}
+	}
+	if enabled {
+		delete(set, name)
+	} else {
+		set[name] = struct{}{}
+	}
+	s.DisabledPortableTools = s.DisabledPortableTools[:0]
+	for existing := range set {
+		s.DisabledPortableTools = append(s.DisabledPortableTools, existing)
+	}
+	sort.Strings(s.DisabledPortableTools)
 }
 
 type SSHApprovalMode string

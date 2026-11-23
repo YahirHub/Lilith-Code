@@ -8,6 +8,7 @@ import (
 	tuistyle "github.com/lilith/li/internal/tui/uikit/style"
 
 	"github.com/lilith/li/internal/config"
+	"github.com/lilith/li/internal/shell"
 	"github.com/lilith/li/internal/skills"
 )
 
@@ -18,6 +19,7 @@ const (
 	configSectionSkills   configSection = "skills"
 	configSectionSearch   configSection = "search"
 	configSectionSecurity configSection = "security"
+	configSectionShell    configSection = "shell"
 )
 
 const configSectionNavFocus = "section-nav"
@@ -27,6 +29,7 @@ var configSections = []configSection{
 	configSectionSkills,
 	configSectionSearch,
 	configSectionSecurity,
+	configSectionShell,
 }
 
 // ConfigScreen is the interactive `/config` screen. The top section picker is
@@ -95,6 +98,9 @@ func (c *ConfigScreen) Update(msg uikit.Msg) (uikit.Model, uikit.Cmd) {
 			}
 		}
 		c.focus = hit.id
+		if strings.HasPrefix(hit.id, "ptool:") {
+			return c.togglePortableTool(strings.TrimPrefix(hit.id, "ptool:"))
+		}
 		if strings.HasPrefix(hit.id, "skill:") {
 			return c.toggleSkill(strings.TrimPrefix(hit.id, "skill:"))
 		}
@@ -175,6 +181,9 @@ func (c *ConfigScreen) Update(msg uikit.Msg) (uikit.Model, uikit.Cmd) {
 			c.moveFocus(-1)
 			return c, nil
 		case "enter", " ":
+			if strings.HasPrefix(c.focus, "ptool:") && c.section == configSectionShell {
+				return c.togglePortableTool(strings.TrimPrefix(c.focus, "ptool:"))
+			}
 			if strings.HasPrefix(c.focus, "skill:") && c.section == configSectionSkills {
 				return c.toggleSkill(strings.TrimPrefix(c.focus, "skill:"))
 			}
@@ -245,6 +254,10 @@ func (c *ConfigScreen) focusFirstContent() {
 		c.search.ensureSelectedProvider()
 	case configSectionSecurity:
 		c.focus = "ssh-remote"
+	case configSectionShell:
+		if order := c.portableToolFocusOrder(); len(order) > 0 {
+			c.focus = order[0]
+		}
 	}
 }
 
@@ -256,6 +269,8 @@ func (c *ConfigScreen) moveFocus(delta int) {
 		order = c.skillFocusOrder()
 	} else if c.section == configSectionSecurity {
 		order = []string{"ssh-remote", "protect-env", "trusted-project", "back"}
+	} else if c.section == configSectionShell {
+		order = c.portableToolFocusOrder()
 	}
 	idx := 0
 	for i, id := range order {
@@ -406,6 +421,19 @@ func (c *ConfigScreen) fullLayout() (string, []settingsHit) {
 		}))
 		canvas.blank()
 		canvas.block(c.backFocusCard(w))
+	case configSectionShell:
+		canvas.block(settingsCard(s, settingsCardSpec{
+			Title:       "Shell portable",
+			Description: "Caja de herramientas Go integrada de la shell portable (shell=portable). Desactivar un comando impide que se ejecute su handler Go: si existe un ejecutable nativo en PATH se usa ese; si no, la shell lo reporta como desactivado por configuración. Se guarda en settings.json como disabledPortableTools.",
+			Badge:       "SHELL",
+			Width:       w,
+		}))
+		for _, name := range shell.PortableCommandNames() {
+			canvas.blank()
+			canvas.block(c.toggleFocusCard(w, "ptool:"+name, name, portableToolDescription(name), config.IsPortableToolEnabled(c.settings, name)))
+		}
+		canvas.blank()
+		canvas.block(c.backFocusCard(w))
 	}
 
 	if c.message != "" && c.section != configSectionSearch {
@@ -514,6 +542,7 @@ func (c *ConfigScreen) sectionPicker(width int) settingsBlock {
 		settingsButtonSpec{ID: "section:skills", Label: "Skills", Active: c.section == configSectionSkills, Focused: c.section == configSectionSkills && c.focus == configSectionNavFocus},
 		settingsButtonSpec{ID: "section:search", Label: "Búsqueda", Active: c.section == configSectionSearch, Focused: c.section == configSectionSearch && c.focus == configSectionNavFocus},
 		settingsButtonSpec{ID: "section:security", Label: "Seguridad", Active: c.section == configSectionSecurity, Focused: c.section == configSectionSecurity && c.focus == configSectionNavFocus},
+		settingsButtonSpec{ID: "section:shell", Label: "Shell", Active: c.section == configSectionShell, Focused: c.section == configSectionShell && c.focus == configSectionNavFocus},
 	)
 }
 
@@ -538,6 +567,8 @@ func (c *ConfigScreen) sectionSubtitle() string {
 		return "Motores de búsqueda y fuentes externas."
 	case configSectionSecurity:
 		return "Controles de seguridad y permisos."
+	case configSectionShell:
+		return "Comandos integrados de la shell portable."
 	default:
 		return "Preferencias generales de Lilith."
 	}
@@ -741,6 +772,72 @@ func (c *ConfigScreen) backFocusCard(width int) settingsBlock {
 		text: text,
 		hits: []settingsHit{{id: "back", rect: settingsRect{w: tuistyle.Width(text), h: tuistyle.Height(text)}}},
 	}
+}
+
+func (c *ConfigScreen) portableToolFocusOrder() []string {
+	names := shell.PortableCommandNames()
+	order := make([]string, 0, len(names)+1)
+	for _, name := range names {
+		order = append(order, "ptool:"+name)
+	}
+	return append(order, "back")
+}
+
+func (c *ConfigScreen) togglePortableTool(name string) (uikit.Model, uikit.Cmd) {
+	name = strings.ToLower(strings.TrimSpace(name))
+	valid := false
+	for _, candidate := range shell.PortableCommandNames() {
+		if candidate == name {
+			valid = true
+			break
+		}
+	}
+	if !valid {
+		c.danger = "Comando portable no encontrado: " + name
+		return c, nil
+	}
+	enabled := !config.IsPortableToolEnabled(c.settings, name)
+	config.SetPortableToolEnabled(&c.settings, name, enabled)
+	if err := config.Save(c.ctx.ConfigDir, c.settings); err != nil {
+		c.danger = "No se pudo guardar: " + err.Error()
+		return c, nil
+	}
+	c.danger = ""
+	state := "desactivado"
+	if enabled {
+		state = "activado"
+	}
+	c.message = fmt.Sprintf("Comando portable %s %s.", name, state)
+	return c, nil
+}
+
+// portableToolDescriptions documents each toolbox command in the /config
+// Shell section. Commands without an entry share the generic description.
+var portableToolDescriptions = map[string]string{
+	"sed":    "Editor de flujo: sustituciones s///, borrado de líneas y direcciones por número o regex (subconjunto).",
+	"awk":    "Procesamiento de texto por campos: patrones, BEGIN/END, NR/NF, print/printf (subconjunto).",
+	"sort":   "Ordena líneas: -n numérico, -r inverso, -k campo clave, -u únicos, -t separador.",
+	"uniq":   "Líneas repetidas/únicas: -c cuenta, -d sólo repetidas, -u sólo únicas.",
+	"cut":    "Extrae campos o caracteres: -d delimitador, -f campos, -c caracteres.",
+	"tr":     "Traduce o elimina caracteres: rangos, clases [:upper:], -d, -s, -c.",
+	"xargs":  "Construye comandos desde stdin: -n por lotes, -I{} sustitución, -0 separador NUL.",
+	"rev":    "Invierte los caracteres de cada línea.",
+	"diff":   "Diferencias entre dos archivos en formato unificado básico.",
+	"tar":    "Archivos tar: -c crear, -t listar, -x extraer, -z gzip.",
+	"gzip":   "Comprime a .gz (gzip de la stdlib).",
+	"gunzip": "Descomprime archivos .gz.",
+	"zip":    "Crea archivos .zip (con -r recursivo).",
+	"unzip":  "Lista y extrae archivos .zip de forma segura.",
+	"curl":   "Cliente HTTP: GET/POST, -o/-O salida, -L redirecciones, -H cabeceras, -d datos, -f falla en HTTP >= 400.",
+	"wget":   "Descarga simple de una URL a archivo o stdout (-O).",
+	"jq":     "Consultas JSON: identidad, .a.b, .[n], .[], pipes y comas, -r salida cruda (subconjunto).",
+}
+
+func portableToolDescription(name string) string {
+	if description, ok := portableToolDescriptions[name]; ok {
+		return description
+	}
+	return "Comando de la caja de herramientas Go de la shell portable."
 }
 
 func (c *ConfigScreen) View() string {

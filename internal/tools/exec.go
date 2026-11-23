@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lilith/li/internal/config"
 	"github.com/lilith/li/internal/shell"
 	"github.com/lilith/li/internal/textsearch"
 	"github.com/lilith/li/internal/toolchain"
@@ -32,7 +33,7 @@ func init() {
 		Name: "shell",
 		Description: fmt.Sprintf(
 			"Run a command in the project directory with automatic shell selection and return stdout, "+
-				"stderr and the exit code. Native host shells keep priority: Windows uses PowerShell/CMD syntax or an installed POSIX shell, while Linux/macOS/Termux prefer Bash/sh. When a POSIX shell is unavailable, Lilith can use an embedded pure-Go interpreter for a bounded Bash/POSIX-compatible subset (`shell=portable`) with a curated Go toolbox (`rg`, `grep`, `find`, `ls`, `cat`, `head`, `tail`, `wc`, `mkdir`, `touch`, `cp`, `mv`, `rm`, `chmod`, `sha256sum`). It does not emulate full Bash and does not emulate a full Linux userland: unsupported syntax fails explicitly, and commands such as git, gh, go, npm, docker or make still require their executable in PATH. Heredocs and oversized inline file-writing commands are rejected before execution; use write for generated content. `timeout_seconds` is optional: when omitted, builds/tests/installations run until completion or cancellation, while repository searches receive a 30-second safety deadline. Recursive grep without an explicit target is rejected before execution so the model can use code_search or provide a concrete path. Output is tail-truncated to the last %d lines / %dKB per "+
+				"stderr and the exit code. Native host shells keep priority: Windows uses PowerShell/CMD syntax or an installed POSIX shell, while Linux/macOS/Termux prefer Bash/sh. When a POSIX shell is unavailable, Lilith can use an embedded pure-Go interpreter for a bounded Bash/POSIX-compatible subset (`shell=portable`) with a curated Go toolbox (`rg`, `grep`, `find`, `ls`, `cat`, `head`, `tail`, `wc`, `mkdir`, `touch`, `cp`, `mv`, `rm`, `chmod`, `sha256sum`, `sed`, `awk`, `sort`, `uniq`, `cut`, `tr`, `xargs`, `rev`, `diff`, `tar`, `gzip`, `gunzip`, `zip`, `unzip`, `curl`, `wget`, `jq`). The text, archive and network commands are documented subsets (sed: s///, line/regex addresses, -n/-i; awk: patterns, BEGIN/END, NR/NF/FNR, fields, print/printf; jq: identity, .a.b, .[n], .[], pipes, commas, -r) and anything outside a subset fails explicitly instead of approximating. Individual toolbox commands can be disabled by the user from /config (Shell section) or with `disabledPortableTools` in ~/.li/settings.json; a disabled command falls back to a native executable in PATH when one exists and otherwise reports itself as disabled by configuration. It does not emulate full Bash and does not emulate a full Linux userland: unsupported syntax fails explicitly, and commands such as git, gh, go, npm, docker or make still require their executable in PATH. Heredocs and oversized inline file-writing commands are rejected before execution; use write for generated content. `timeout_seconds` is optional: when omitted, builds/tests/installations run until completion or cancellation, while repository searches receive a 30-second safety deadline. Recursive grep without an explicit target is rejected before execution so the model can use code_search or provide a concrete path. Output is tail-truncated to the last %d lines / %dKB per "+
 				"stream; when truncated the full stream is saved to a temp file whose path is reported so you can inspect it with read.",
 			bashOutputMaxLines, bashOutputMaxBytes/1024,
 		),
@@ -41,7 +42,7 @@ func init() {
 			"Use grep for repository text/source lookups; it has a pure-Go fallback and does not require ripgrep. Use shell for builds, tests, git and shell inspection.",
 			"Omit timeout for long builds, installs and test suites unless a hard deadline is explicitly needed. Repository search commands receive a 30-second safety deadline when omitted.",
 			"Keep commands native to the detected host. shell=auto keeps PowerShell/CMD/Bash/sh ahead of the embedded portable interpreter. Use shell=portable only for its documented Bash/POSIX-compatible subset when no POSIX shell exists or when deterministic pure-Go execution is intentional.",
-			"The portable shell is bounded: heredocs, job control, process substitution, arrays and unsupported Bash extensions fail explicitly. It provides a curated file/search toolbox, not Git or a full Linux environment. Never assume git, gh, go, npm, docker, make or another external executable exists; inspect availability or use a dedicated Lilith tool.",
+			"The portable shell is bounded: heredocs, job control, process substitution, arrays and unsupported Bash extensions fail explicitly. It provides a curated toolbox (files, search, text processing with sed/awk/sort/uniq/cut/tr/xargs/rev/diff subsets, tar/zip archives, and curl/wget/jq subsets), not Git or a full Linux environment. Never assume git, gh, go, npm, docker, make or another external executable exists; inspect availability or use a dedicated Lilith tool.",
 			"Do not generate long files with heredocs, printf, PowerShell here-strings or base64 in the terminal. Use write to pass file content directly; unsafe inline writes are blocked before execution.",
 			"When discarding output, use the selected shell's null device (/dev/null for Bash/sh, $null for PowerShell, NUL for CMD). Lilith normalizes common cross-shell mistakes defensively.",
 		},
@@ -70,12 +71,14 @@ func init() {
 				}
 				dir = full
 			}
+			settings, _ := config.Load(env.ConfigDir)
 			res, err := shell.Run(ctx, shell.Request{
 				Command:             str(args, "command"),
 				Dir:                 dir,
 				Timeout:             timeout,
 				Shell:               str(args, "shell"),
 				BackgroundOnTimeout: true,
+				DisabledPortable:    settings.DisabledPortableTools,
 			})
 			if err != nil {
 				return "", err
