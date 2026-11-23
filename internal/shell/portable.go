@@ -174,6 +174,14 @@ func init() {
 		"xargs":     portableXargs,
 		"rev":       portableRev,
 		"diff":      portableDiff,
+		"tar":       portableTar,
+		"gzip":      portableGzipCmd(false),
+		"gunzip":    portableGzipCmd(true),
+		"zip":       portableZip,
+		"unzip":     portableUnzip,
+		"curl":      portableCurl,
+		"wget":      portableWget,
+		"jq":        portableJq,
 	}
 }
 
