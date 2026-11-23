@@ -391,6 +391,14 @@ func (c *Client) resolveAPIKey(p providers.Provider) (string, error) {
 // returns or the user cancels the turn.
 const maxServiceAttempts = 3
 
+// maxPartialCutRetries bounds retries when a stream dies mid-answer: the
+// provider already emitted partial output and then closed the stream
+// without its terminal marker. One retry of the identical request can
+// recover a flaky cut, but a deterministic cause (an oversized image
+// crashing the backend, an OOM kill) cuts every attempt at the same
+// point and would loop forever without ever telling the user. Past this
+// many retries the cut surfaces as a terminal error instead.
+const maxPartialCutRetries = 1
 
 // Stream sends a chat request and pushes chunks into the returned channel.
 // Transport interruptions never destroy the active turn. The client probes the
@@ -411,6 +419,7 @@ func (c *Client) Stream(ctx context.Context, req Request) <-chan Chunk {
 		}
 		serviceAttempts := 0
 		networkAttempts := 0
+		partialCuts := 0
 		for {
 			counter := &countingSink{out: out}
 			err := c.doWithPartialResponseWatchdog(ctx, req, counter)
@@ -424,6 +433,13 @@ func (c *Client) Stream(ctx context.Context, req Request) <-chan Chunk {
 			}
 
 			if isNetworkFailure(err) {
+				if counter.count() > 0 && isStreamTruncation(err) {
+					partialCuts++
+					if partialCuts > maxPartialCutRetries {
+						sendTerminalError(fmt.Errorf("la respuesta del proveedor se cortó a mitad de camino: el stream terminó sin marcador final después de emitir texto parcial y el reintento se cortó igual: %w", err))
+						return
+					}
+				}
 				if counter.count() > 0 {
 					networkAttempts = 0
 				}

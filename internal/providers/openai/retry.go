@@ -229,6 +229,14 @@ func sendChunk(ctx context.Context, out chan<- Chunk, chunk Chunk) bool {
 	}
 }
 
+// isStreamTruncation reports whether err means the provider closed the
+// response stream without its terminal marker (EOF before [DONE] or the
+// protocol's final event), as opposed to a failure before the response
+// started.
+func isStreamTruncation(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
 // isNetworkFailure identifies transport interruptions that can recover without
 // changing credentials, model or request payload. HTTP responses are handled
 // separately because they prove network reachability.
