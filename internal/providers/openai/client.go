@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -89,10 +90,42 @@ type Client struct {
 	NetworkRetryMaxDelay time.Duration
 }
 
+// Provider timeout policy, aligned with OpenCode's provider defaults
+// (DEFAULT_TIMEOUT_MS = 300_000 waiting for a response to start,
+// DEFAULT_CHUNK_TIMEOUT_MS = 900_000 of inactivity between stream chunks).
+// Both are overridable per process with LILITH_REQUEST_TIMEOUT_MS and
+// LILITH_CHUNK_TIMEOUT_MS, and per client through the Client fields.
 const (
-	defaultStreamIdleTimeout          = 4 * time.Minute
-	defaultPartialResponseIdleTimeout = 90 * time.Second
+	defaultRequestTimeout             = 300 * time.Second
+	defaultStreamIdleTimeout          = 900 * time.Second
+	defaultPartialResponseIdleTimeout = 900 * time.Second
 )
+
+// timeoutFromEnvMs reads a millisecond timeout override from the
+// environment; invalid or non-positive values keep the default.
+func timeoutFromEnvMs(name string, def time.Duration) time.Duration {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return def
+	}
+	ms, err := strconv.Atoi(raw)
+	if err != nil || ms <= 0 {
+		return def
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
+// RequestTimeout returns how long the transport waits for response headers
+// before giving up (OpenCode's request timeout).
+func RequestTimeout() time.Duration {
+	return timeoutFromEnvMs("LILITH_REQUEST_TIMEOUT_MS", defaultRequestTimeout)
+}
+
+// ChunkTimeout returns the inactivity budget between stream chunks
+// (OpenCode's chunk timeout), applied to both idle watchdogs.
+func ChunkTimeout() time.Duration {
+	return timeoutFromEnvMs("LILITH_CHUNK_TIMEOUT_MS", defaultStreamIdleTimeout)
+}
 
 // NewClient returns a streaming-safe client. A global http.Client timeout is
 // intentionally avoided because it kills healthy long responses. Instead the
@@ -115,27 +148,27 @@ func NewClient(dir string) *Client {
 	transport.MaxIdleConnsPerHost = 10
 	transport.IdleConnTimeout = 90 * time.Second
 	transport.TLSHandshakeTimeout = 15 * time.Second
-	transport.ResponseHeaderTimeout = 2 * time.Minute
+	transport.ResponseHeaderTimeout = RequestTimeout()
 	transport.ExpectContinueTimeout = time.Second
 
 	return &Client{
 		HTTP:                       &http.Client{Transport: transport},
 		Dir:                        dir,
-		StreamIdleTimeout:          defaultStreamIdleTimeout,
-		PartialResponseIdleTimeout: defaultPartialResponseIdleTimeout,
+		StreamIdleTimeout:          ChunkTimeout(),
+		PartialResponseIdleTimeout: ChunkTimeout(),
 	}
 }
 
 func (c *Client) streamIdleTimeout() time.Duration {
 	if c == nil || c.StreamIdleTimeout == 0 {
-		return defaultStreamIdleTimeout
+		return ChunkTimeout()
 	}
 	return c.StreamIdleTimeout
 }
 
 func (c *Client) partialResponseIdleTimeout() time.Duration {
 	if c == nil || c.PartialResponseIdleTimeout == 0 {
-		return defaultPartialResponseIdleTimeout
+		return ChunkTimeout()
 	}
 	return c.PartialResponseIdleTimeout
 }

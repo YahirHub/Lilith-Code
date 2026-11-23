@@ -69,10 +69,11 @@ func init() {
 				dir = full
 			}
 			res, err := shell.Run(ctx, shell.Request{
-				Command: str(args, "command"),
-				Dir:     dir,
-				Timeout: timeout,
-				Shell:   str(args, "shell"),
+				Command:             str(args, "command"),
+				Dir:                 dir,
+				Timeout:             timeout,
+				Shell:               str(args, "shell"),
+				BackgroundOnTimeout: true,
 			})
 			if err != nil {
 				return "", err
@@ -80,6 +81,12 @@ func init() {
 			var b strings.Builder
 			fmt.Fprintf(&b, "shell: %s (%s)\n", res.ShellKind, res.Shell)
 			fmt.Fprintf(&b, "exit_code: %d\n", res.ExitCode)
+			if res.Background {
+				fmt.Fprintf(&b, "background: yes (pid %d)\n", res.BackgroundPID)
+				b.WriteString("note: the command exceeded its foreground timeout and continues running in the background instead of being killed. Its output keeps appending to the log files below; inspect them with read.\n")
+				fmt.Fprintf(&b, "stdout_log: %s\n", res.OutputPath)
+				fmt.Fprintf(&b, "stderr_log: %s\n", res.StderrPath)
+			}
 			if res.TimedOut {
 				b.WriteString("timeout: yes\n")
 				if shell.IsRepositorySearchCommand(str(args, "command")) {

@@ -32,22 +32,35 @@ type Request struct {
 	Timeout time.Duration
 	// Shell selects auto, bash, sh, powershell, cmd or portable. Empty means auto.
 	Shell string
+	// BackgroundOnTimeout changes what a foreground timeout does (OpenCode
+	// policy): instead of killing the process, Run detaches it — the command
+	// keeps running in the background with its output redirected to log
+	// files, and the Result reports Background with the PID and log paths.
+	// Only applies to native shells; the portable interpreter runs in
+	// process and cannot be detached.
+	BackgroundOnTimeout bool
 }
 
 // Result is the structured outcome of a command.
 type Result struct {
-	Command    string        `json:"command"`
-	Shell      string        `json:"shell"`
-	ShellKind  string        `json:"shellKind"`
-	Dir        string        `json:"startingCwd"`
-	Stdout     string        `json:"stdout"`
-	Stderr     string        `json:"stderr"`
-	ExitCode   int           `json:"exitCode"`
-	TimedOut   bool          `json:"timedOut"`
-	Canceled   bool          `json:"canceled"`
-	Duration   time.Duration `json:"-"`
-	DurationMs int64         `json:"durationMs"`
-	Truncated  bool          `json:"truncated"`
+	Command   string `json:"command"`
+	Shell     string `json:"shell"`
+	ShellKind string `json:"shellKind"`
+	Dir       string `json:"startingCwd"`
+	Stdout    string `json:"stdout"`
+	Stderr    string `json:"stderr"`
+	ExitCode  int    `json:"exitCode"`
+	TimedOut  bool   `json:"timedOut"`
+	Canceled  bool   `json:"canceled"`
+	// Background reports that the command exceeded its foreground timeout
+	// and was detached instead of killed (see Request.BackgroundOnTimeout).
+	Background    bool          `json:"background,omitempty"`
+	BackgroundPID int           `json:"backgroundPid,omitempty"`
+	OutputPath    string        `json:"outputPath,omitempty"`
+	StderrPath    string        `json:"stderrPath,omitempty"`
+	Duration      time.Duration `json:"-"`
+	DurationMs    int64         `json:"durationMs"`
+	Truncated     bool          `json:"truncated"`
 }
 
 var nullRedirectPattern = regexp.MustCompile(`(?i)((?:&>>|&>|[0-9]*>>?)\s*)(?:'null'|"null"|null|/dev/null|nul|\$null)([ \t\r\n;|&)]|$)`)
@@ -139,6 +152,10 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		return res, nil
 	}
 
+	if req.BackgroundOnTimeout {
+		return runNativeDetachable(ctx, req, spec, command, dir)
+	}
+
 	executionCommand := commandForShell(command, spec.Kind)
 	args := append(append([]string{}, spec.Prefix...), executionCommand)
 	cmd := exec.CommandContext(runCtx, spec.Path, args...)
@@ -221,4 +238,115 @@ func clip(b []byte) (string, bool) {
 		return string(b), false
 	}
 	return string(b[:MaxOutputBytes]) + "\n… salida truncada …", true
+}
+
+// runNativeDetachable runs a native-shell command with its output captured
+// to log files. If the foreground timeout expires before the command exits,
+// the process is NOT killed: it is detached (Background result with PID and
+// log paths) and keeps running after Run returns, OpenCode-style. Parent
+// context cancellation remains a hard stop and kills the process group.
+func runNativeDetachable(ctx context.Context, req Request, spec resolvedShell, command, dir string) (Result, error) {
+	executionCommand := commandForShell(command, spec.Kind)
+	args := append(append([]string{}, spec.Prefix...), executionCommand)
+	cmd := exec.Command(spec.Path, args...)
+	cmd.Dir = dir
+	cmd.Stdin = nil
+	configureProcessGroup(cmd)
+
+	outFile, err := os.CreateTemp("", "lilith-shell-out-*.log")
+	if err != nil {
+		return Result{}, err
+	}
+	errFile, err := os.CreateTemp("", "lilith-shell-err-*.log")
+	if err != nil {
+		outFile.Close()
+		os.Remove(outFile.Name())
+		return Result{}, err
+	}
+	cmd.Stdout = outFile
+	cmd.Stderr = errFile
+
+	start := time.Now()
+	if err := cmd.Start(); err != nil {
+		outFile.Close()
+		errFile.Close()
+		os.Remove(outFile.Name())
+		os.Remove(errFile.Name())
+		return Result{}, err
+	}
+	waitCh := make(chan error, 1)
+	go func() {
+		werr := cmd.Wait()
+		outFile.Close()
+		errFile.Close()
+		waitCh <- werr
+	}()
+
+	res := Result{
+		Command:   command,
+		Shell:     spec.Path,
+		ShellKind: spec.Kind,
+		Dir:       dir,
+		ExitCode:  -1,
+	}
+	fillOutput := func() {
+		if data, rerr := os.ReadFile(outFile.Name()); rerr == nil {
+			res.Stdout, res.Truncated = clip(data)
+		}
+		if data, rerr := os.ReadFile(errFile.Name()); rerr == nil {
+			var tr bool
+			res.Stderr, tr = clip(data)
+			res.Truncated = res.Truncated || tr
+		}
+	}
+	finish := func(werr error) (Result, error) {
+		res.Duration = time.Since(start)
+		res.DurationMs = res.Duration.Milliseconds()
+		fillOutput()
+		os.Remove(outFile.Name())
+		os.Remove(errFile.Name())
+		if werr != nil {
+			var exitErr *exec.ExitError
+			if errors.As(werr, &exitErr) {
+				res.ExitCode = exitErr.ExitCode()
+				return res, nil
+			}
+			return res, werr
+		}
+		res.ExitCode = 0
+		return res, nil
+	}
+
+	var timeoutC <-chan time.Time
+	if req.Timeout > 0 {
+		timer := time.NewTimer(req.Timeout)
+		defer timer.Stop()
+		timeoutC = timer.C
+	}
+	select {
+	case werr := <-waitCh:
+		return finish(werr)
+	case <-ctx.Done():
+		_ = killProcessGroup(cmd)
+		<-waitCh
+		res.Canceled = true
+		res.Duration = time.Since(start)
+		res.DurationMs = res.Duration.Milliseconds()
+		fillOutput()
+		os.Remove(outFile.Name())
+		os.Remove(errFile.Name())
+		return res, nil
+	case <-timeoutC:
+		// Foreground timeout: detach instead of killing. The wait goroutine
+		// keeps ownership of the log files and closes them when the process
+		// eventually exits; the files stay on disk for later inspection.
+		res.Background = true
+		res.BackgroundPID = cmd.Process.Pid
+		res.OutputPath = outFile.Name()
+		res.StderrPath = errFile.Name()
+		res.Duration = time.Since(start)
+		res.DurationMs = res.Duration.Milliseconds()
+		fillOutput()
+		return res, nil
+	}
 }
