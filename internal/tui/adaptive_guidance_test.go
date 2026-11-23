@@ -55,8 +55,8 @@ func TestAdaptiveGuidanceIsScopedByProviderAndModel(t *testing.T) {
 	m := newInputTestChat(t)
 	m.turnProvider = "commandcode"
 	m.turnModel = "minimax/free"
-	m.observeAdaptiveToolResult("create_file", "FILE_EXISTS: index.html already exists")
-	if got := m.adaptiveGuidanceBlock(); !strings.Contains(got, "FILE_EXISTS is a create_file redirect") {
+	m.observeAdaptiveToolResult("write", "FILE_EXISTS: index.html already exists")
+	if got := m.adaptiveGuidanceBlock(); !strings.Contains(got, "FILE_EXISTS is a create redirect") {
 		t.Fatalf("weak model guidance missing: %q", got)
 	}
 
@@ -74,7 +74,7 @@ func TestAdaptiveGuidanceIsScopedByProviderAndModel(t *testing.T) {
 
 	m.turnProvider = "commandcode"
 	m.turnModel = "minimax/free"
-	if got := m.adaptiveGuidanceBlock(); !strings.Contains(got, "FILE_EXISTS is a create_file redirect") {
+	if got := m.adaptiveGuidanceBlock(); !strings.Contains(got, "FILE_EXISTS is a create redirect") {
 		t.Fatalf("original provider/model state was not retained: %q", got)
 	}
 }
@@ -120,14 +120,14 @@ func TestAdaptiveGuidanceEscalatesRepeatedFailureAndDecaysAfterSuccess(t *testin
 
 func TestAdaptiveGuidanceClassifiesOnlyToolDisciplineFailures(t *testing.T) {
 	var state adaptiveGuidanceState
-	if state.observe("run_terminal_command", "error: compiler failed") {
+	if state.observe("shell", "error: compiler failed") {
 		t.Fatal("ordinary engineering failures must not activate guidance")
 	}
 	if got := state.promptBlock(); got != "" {
 		t.Fatalf("ordinary error unexpectedly activated guidance: %q", got)
 	}
 
-	state.observe("run_terminal_command", "error: incomplete shell heredoc blocked before execution: use write_file or append_file")
+	state.observe("shell", "error: incomplete shell heredoc blocked before execution: use the write tool")
 	if got := state.promptBlock(); !strings.Contains(got, "Do not generate file contents through terminal") {
 		t.Fatalf("shell-file misuse guidance missing: %q", got)
 	}
@@ -136,7 +136,7 @@ func TestAdaptiveGuidanceClassifiesOnlyToolDisciplineFailures(t *testing.T) {
 func TestAdaptiveGuidanceDetectsShellFileGenerationEvenWhenCommandSucceeds(t *testing.T) {
 	var state adaptiveGuidanceState
 	args := `{"command":"cat > index.html <<'EOF'\\n<h1>hola</h1>\\nEOF"}`
-	if !state.observeUse("run_terminal_command", args, "shell: bash (/bin/bash)\nexit_code: 0") {
+	if !state.observeUse("shell", args, "shell: bash (/bin/bash)\nexit_code: 0") {
 		t.Fatal("successful shell file generation should still activate adaptive guidance")
 	}
 	if got := state.promptBlock(); !strings.Contains(got, "Do not generate file contents through terminal") {

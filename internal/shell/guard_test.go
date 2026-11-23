@@ -11,7 +11,7 @@ import (
 
 func TestCommandSafetyRejectsIncompleteHeredoc(t *testing.T) {
 	err := validateCommandSafety("cat > reporte.md <<'EOF'\n# report\nmissing terminator")
-	if err == nil || !strings.Contains(err.Error(), "incomplete shell heredoc") || !strings.Contains(err.Error(), "append_file") {
+	if err == nil || !strings.Contains(err.Error(), "incomplete shell heredoc") || !strings.Contains(err.Error(), "write tool") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
@@ -25,7 +25,7 @@ func TestCommandSafetyAllowsSmallCompleteHeredoc(t *testing.T) {
 func TestCommandSafetyRejectsLargeCompleteHeredoc(t *testing.T) {
 	command := "cat > reporte.md <<'EOF'\n" + strings.Repeat("section data\n", 700) + "EOF"
 	err := validateCommandSafety(command)
-	if err == nil || !strings.Contains(err.Error(), "safe") || !strings.Contains(err.Error(), "write_file") {
+	if err == nil || !strings.Contains(err.Error(), "safe") || !strings.Contains(err.Error(), "write tool") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }

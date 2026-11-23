@@ -24,7 +24,7 @@ func writeTestPNG(t *testing.T, dir string) string {
 	return p
 }
 
-func TestReadFilesAttachesImageForVisionModel(t *testing.T) {
+func TestReadAttachesImageForVisionModel(t *testing.T) {
 	dir := t.TempDir()
 	writeTestPNG(t, dir)
 	var attached []media.Attachment
@@ -34,7 +34,7 @@ func TestReadFilesAttachesImageForVisionModel(t *testing.T) {
 		VisionCapable: true,
 		AttachMedia:   func(a media.Attachment) { attached = append(attached, a) },
 	}
-	out, err := Execute(context.Background(), "read_files", map[string]any{"paths": []any{"shot.png"}}, env)
+	out, err := Execute(context.Background(), "read", map[string]any{"path": "shot.png"}, env)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,11 +46,11 @@ func TestReadFilesAttachesImageForVisionModel(t *testing.T) {
 	}
 }
 
-func TestReadFilesMarksNoVisionAccess(t *testing.T) {
+func TestReadMarksNoVisionAccess(t *testing.T) {
 	dir := t.TempDir()
 	writeTestPNG(t, dir)
 	env := Env{Root: dir, ModelID: "deepseek-v4-pro", VisionCapable: false}
-	out, err := Execute(context.Background(), "read_files", map[string]any{"paths": []any{"shot.png"}}, env)
+	out, err := Execute(context.Background(), "read", map[string]any{"path": "shot.png"}, env)
 	if err != nil {
 		t.Fatal(err)
 	}

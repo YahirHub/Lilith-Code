@@ -9,74 +9,81 @@ import (
 
 func init() {
 	register(Definition{
-		Name:          "todo_write",
-		Description:   fmt.Sprintf("Maintain the complete task plan atomically. Every call is authoritative: include every task key to keep and omit a key to delete it. Existing tasks may omit unchanged fields; new tasks require subject and status. Supports up to %d tasks.", litodo.MaxTasks),
-		PromptSnippet: "Maintain the current multi-step task plan with one atomic update",
+		Name:          "todowrite",
+		Description:   "Create and maintain the session task list. Every call is authoritative: send the complete list of todos each time — omitted todos are removed. Use it to plan multi-step work, mark progress as you go (exactly one todo in_progress at a time), and record completion only after the work actually succeeded.",
+		PromptSnippet: "Maintain the complete todo list atomically",
 		PromptGuidelines: []string{
-			"For implementation or investigation work that clearly needs 3 or more meaningful steps, create a todo plan after gathering enough context and before substantial changes.",
-			"Each todo_write call is the complete authoritative task list: include every key to keep and omit keys only when that work should disappear from the plan.",
-			"Keep task keys stable. Existing tasks may omit unchanged fields; new tasks require subject and status. Reuse the current baseRevision when available.",
-			"Use dependsOn only for real prerequisites. Do not start or complete a task while a prerequisite remains unfinished.",
-			"Mark tasks completed only after the implementation or verification represented by that task has actually succeeded. Completed tasks are removed at the start of the next user turn unless unfinished work still depends on them.",
+			"Use todowrite for work with three or more steps; send the full list on every call and keep exactly one todo in_progress.",
+			"Mark a todo completed only after the implementation or verification it represents has actually succeeded.",
 		},
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"tasks": map[string]any{
+				"todos": map[string]any{
 					"type":        "array",
-					"maxItems":    litodo.MaxTasks,
-					"description": "Complete authoritative list of tasks to retain. Omitted current keys are deleted. Existing tasks may omit unchanged fields.",
+					"description": "The complete todo list. Every call replaces the previous list.",
 					"items": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
-							"key": map[string]any{
+							"content": map[string]any{
 								"type":        "string",
-								"minLength":   1,
-								"maxLength":   40,
-								"pattern":     "^[a-z0-9][a-z0-9._-]*$",
-								"description": "Stable lowercase task key, for example inspect-api or run-tests.",
-							},
-							"subject": map[string]any{
-								"type":        "string",
-								"minLength":   1,
-								"maxLength":   160,
-								"description": "Short imperative task subject. Required for a new key; omit to preserve the current value.",
-							},
-							"description": map[string]any{
-								"type":        "string",
-								"maxLength":   2000,
-								"description": "Optional detail. Omit to preserve; use an empty string to clear it.",
+								"description": "Short description of the task.",
 							},
 							"status": map[string]any{
 								"type":        "string",
-								"enum":        []string{string(litodo.Pending), string(litodo.InProgress), string(litodo.Completed)},
-								"description": "Task status. Required for a new key; omit to preserve the current value.",
+								"enum":        []string{"pending", "in_progress", "completed", "cancelled"},
+								"description": "Task status. cancelled removes the todo from the list.",
 							},
-							"dependsOn": map[string]any{
-								"type":        "array",
-								"maxItems":    litodo.MaxDeps,
-								"description": "Prerequisite task keys. Omit to preserve; use [] to clear dependencies.",
-								"items":       map[string]any{"type": "string"},
+							"priority": map[string]any{
+								"type":        "string",
+								"enum":        []string{"low", "medium", "high"},
+								"description": "Optional priority.",
 							},
 						},
-						"required": []string{"key"},
+						"required": []string{"content", "status"},
 					},
 				},
-				"baseRevision": map[string]any{
-					"type":        "integer",
-					"minimum":     0,
-					"description": "Revision shown in the current todo state. Rejects stale writes when supplied.",
-				},
 			},
-			"required": []string{"tasks"},
+			"required": []string{"todos"},
 		},
 		Run: func(_ context.Context, args map[string]any, env Env) (string, error) {
 			if env.Todos == nil {
 				return "", fmt.Errorf("todo state is unavailable in this runtime")
 			}
-			input, err := litodo.DecodeArgs(args)
-			if err != nil {
-				return "", err
+			raw, ok := args["todos"].([]any)
+			if !ok {
+				return "", fmt.Errorf("todowrite: `todos` must be an array of {content, status} objects")
+			}
+			input := litodo.SnapshotInput{}
+			for i, item := range raw {
+				obj, ok := item.(map[string]any)
+				if !ok {
+					return "", fmt.Errorf("todowrite: todos[%d] must be an object", i)
+				}
+				content := str(obj, "content")
+				if content == "" {
+					return "", fmt.Errorf("todowrite: todos[%d].content is required", i)
+				}
+				var status litodo.Status
+				switch str(obj, "status") {
+				case "pending":
+					status = litodo.Pending
+				case "in_progress":
+					status = litodo.InProgress
+				case "completed":
+					status = litodo.Completed
+				case "cancelled":
+					continue // authoritative replace: omitting removes it
+				default:
+					return "", fmt.Errorf("todowrite: todos[%d].status must be pending, in_progress, completed or cancelled", i)
+				}
+				subject := content
+				st := status
+				input.Tasks = append(input.Tasks, litodo.TaskPatch{
+					Key:     fmt.Sprintf("todo-%d", i+1),
+					Subject: &subject,
+					Status:  &st,
+				})
 			}
 			details, err := env.Todos.Write(input)
 			if err != nil {

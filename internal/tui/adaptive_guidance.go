@@ -151,7 +151,7 @@ func (s *adaptiveGuidanceState) observeUse(toolName, arguments, content string) 
 }
 
 func classifyAdaptiveToolUse(toolName, arguments, content string) (adaptiveGuidanceCategory, string, bool, bool) {
-	if strings.EqualFold(strings.TrimSpace(toolName), "run_terminal_command") {
+	if strings.EqualFold(strings.TrimSpace(toolName), "shell") {
 		if command := terminalCommandArgument(arguments); looksLikeShellFileGeneration(command) {
 			return guidanceShellFileWrite, "shell_file_generation", true, false
 		}
@@ -218,10 +218,9 @@ func classifyAdaptiveToolResult(toolName, content string) (adaptiveGuidanceCateg
 		return guidanceFileWorkflow, "use_create_file", true, false
 	case strings.HasPrefix(text, "WRITE_BLOCKED:"):
 		return guidanceFileWorkflow, "write_blocked", true, false
-	case strings.Contains(lower, "write_file accepts at most") ||
-		strings.Contains(lower, "use append_file in smaller complete sections"):
+	case strings.Contains(lower, "write accepts at most"):
 		return guidanceFileWorkflow, "file_payload_too_large", true, false
-	case name == "run_terminal_command" && (strings.Contains(lower, "incomplete shell heredoc blocked") ||
+	case name == "shell" && (strings.Contains(lower, "incomplete shell heredoc blocked") ||
 		strings.Contains(lower, "incomplete powershell here-string blocked") ||
 		strings.Contains(lower, "inline file-writing command blocked")):
 		return guidanceShellFileWrite, "shell_file_write", true, false
@@ -232,7 +231,7 @@ func classifyAdaptiveToolResult(toolName, content string) (adaptiveGuidanceCateg
 		strings.Contains(lower, "provide at least one path") ||
 		strings.Contains(lower, "invalid placeholder path"):
 		return guidanceMalformedTool, "missing_path", true, false
-	case name == "run_terminal_command" && (strings.Contains(lower, "comando vacío") || strings.Contains(lower, "empty command")):
+	case name == "shell" && (strings.Contains(lower, "comando vacío") || strings.Contains(lower, "empty command")):
 		return guidanceMalformedTool, "missing_command", true, false
 	case strings.Contains(lower, "unknown tool:"):
 		return guidanceToolSelection, "unknown_tool", true, false
@@ -275,21 +274,21 @@ func (s *adaptiveGuidanceState) promptBlock() string {
 		}
 	}
 	if level := s.scores[guidanceFileWorkflow]; level > 0 {
-		b.WriteString("- FILE_EXISTS is a create_file redirect, not permission to delete a file. Keep existing files and use read_files plus str_replace/apply_diff for targeted edits; write_file is the explicit whole-file replacement tool.\n")
+		b.WriteString("- FILE_EXISTS is a create redirect, not permission to delete a file. Keep existing files and use read plus edit/patch for targeted edits; write is the explicit whole-file replacement tool.\n")
 		if level > 1 {
-			b.WriteString("- Never run rm/del solely to make create_file succeed. For large generated files, use native write_file/append_file in bounded complete sections.\n")
+			b.WriteString("- Never run rm/del solely to make a create succeed. For large generated files, split the content across multiple write calls or files.\n")
 		}
 	}
 	if level := s.scores[guidanceShellFileWrite]; level > 0 {
-		b.WriteString("- Do not generate file contents through terminal cat/echo/printf, heredocs, PowerShell here-strings or output redirection. Use create_file/write_file/append_file or the editing tools.\n")
+		b.WriteString("- Do not generate file contents through terminal cat/echo/printf, heredocs, PowerShell here-strings or output redirection. Use write or the editing tools.\n")
 		if level > 1 {
-			b.WriteString("- Reserve run_terminal_command for commands such as builds, tests, git and program execution; file content belongs in native file tools.\n")
+			b.WriteString("- Reserve shell for commands such as builds, tests, git and program execution; file content belongs in native file tools.\n")
 		}
 	}
 	if level := s.scores[guidanceToolSelection]; level > 0 {
 		b.WriteString("- Use only tool names currently exposed in the tool schemas. If a tool is unavailable or unknown, choose an exposed equivalent instead of inventing aliases.\n")
 		if level > 1 {
-			b.WriteString("- When uncertain which capability exists, use tool_search rather than guessing a tool name.\n")
+			b.WriteString("- The full tool set is already visible in the schemas; use those exact tool names rather than guessing.\n")
 		}
 	}
 	if s.scores[guidanceSequential] > 0 {

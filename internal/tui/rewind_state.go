@@ -152,7 +152,7 @@ func (m *ChatModel) ensureActiveRewindWorkspace() error {
 }
 
 func (m *ChatModel) rewindToolMayMutate(name string) bool {
-	if strings.EqualFold(name, "run_terminal_command") || strings.EqualFold(name, "Agent") || strings.EqualFold(name, "Task") {
+	if strings.EqualFold(name, "shell") || strings.EqualFold(name, "subagent") {
 		return true
 	}
 	if def, ok := tools.Get(name); ok {

@@ -36,9 +36,9 @@ func TestTerminalCommandExplicitSearchTimeoutWins(t *testing.T) {
 }
 
 func TestTerminalCommandSchemaDocumentsOptionalTimeout(t *testing.T) {
-	def, ok := Get("run_terminal_command")
+	def, ok := Get("shell")
 	if !ok {
-		t.Fatal("run_terminal_command no está registrado")
+		t.Fatal("shell no está registrado")
 	}
 	if !strings.Contains(def.Description, "builds/tests/installations run until completion") {
 		t.Fatalf("la descripción no documenta la ejecución sin límite para trabajos largos: %q", def.Description)
@@ -52,9 +52,9 @@ func TestTerminalCommandSchemaDocumentsOptionalTimeout(t *testing.T) {
 }
 
 func TestTerminalCommandSchemaDocumentsShellSelection(t *testing.T) {
-	def, ok := Get("run_terminal_command")
+	def, ok := Get("shell")
 	if !ok {
-		t.Fatal("run_terminal_command no está registrado")
+		t.Fatal("shell no está registrado")
 	}
 	if !strings.Contains(def.Description, "PowerShell") || !strings.Contains(def.Description, "CMD syntax") || !strings.Contains(def.Description, "Bash") {
 		t.Fatalf("shell selection is not documented: %q", def.Description)
@@ -64,29 +64,18 @@ func TestTerminalCommandSchemaDocumentsShellSelection(t *testing.T) {
 		t.Fatalf("parameters type=%T", def.Parameters)
 	}
 	properties, _ := params["properties"].(map[string]any)
-	if _, ok := properties["shell"]; !ok {
-		t.Fatalf("shell parameter missing: %#v", properties)
+	if _, ok := properties["workdir"]; !ok {
+		t.Fatalf("workdir parameter missing: %#v", properties)
+	}
+	if _, ok := properties["timeout"]; !ok {
+		t.Fatalf("timeout parameter missing: %#v", properties)
 	}
 }
 
 func TestTerminalCommandSchemaIncludesPortableShell(t *testing.T) {
-	def, ok := Get("run_terminal_command")
+	def, ok := Get("shell")
 	if !ok {
-		t.Fatal("run_terminal_command no está registrado")
-	}
-	params := def.Parameters.(map[string]any)
-	properties := params["properties"].(map[string]any)
-	shellParam := properties["shell"].(map[string]any)
-	enum := shellParam["enum"].([]string)
-	found := false
-	for _, item := range enum {
-		if item == "portable" {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Fatalf("portable missing from shell enum: %#v", enum)
+		t.Fatal("shell no está registrado")
 	}
 	if !strings.Contains(def.Description, "embedded pure-Go") || !strings.Contains(def.Description, "does not emulate a full Linux userland") {
 		t.Fatalf("portable shell limits not documented: %q", def.Description)
@@ -115,9 +104,9 @@ func TestNativeCodeSearchWorksWithoutRipgrep(t *testing.T) {
 }
 
 func TestCodeSearchDescriptionDocumentsGoFallback(t *testing.T) {
-	def, ok := Get("code_search")
+	def, ok := Get("grep")
 	if !ok {
-		t.Fatal("code_search no está registrado")
+		t.Fatal("grep no está registrado")
 	}
 	if !strings.Contains(def.Description, "pure-Go search engine") || !strings.Contains(def.PromptSnippet, "native Go fallback") {
 		t.Fatalf("fallback not documented: %#v", def)

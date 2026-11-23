@@ -20,7 +20,7 @@ func TestWriteFileHandlesLargeUnicodeContentExactly(t *testing.T) {
 			unit := "línea 🚀 con Unicode\r\n"
 			content := strings.Repeat(unit, size/len(unit))
 			content += strings.Repeat("x", size-len(content))
-			out, err := Execute(context.Background(), "write_file", map[string]any{
+			out, err := Execute(context.Background(), "write", map[string]any{
 				"path": "reporte.md", "content": content,
 			}, Env{Root: root})
 			if err != nil {
@@ -68,7 +68,7 @@ func TestWriteFileOverwritesExistingByDefault(t *testing.T) {
 	if err := os.WriteFile(path, []byte("old"), 0o640); err != nil {
 		t.Fatal(err)
 	}
-	out, err := Execute(context.Background(), "write_file", map[string]any{
+	out, err := Execute(context.Background(), "write", map[string]any{
 		"path": "report.md", "content": "new\n",
 	}, Env{Root: root})
 	if err != nil {
@@ -99,7 +99,7 @@ func TestWriteFileRejectsStaleExpectedSHA(t *testing.T) {
 	if err := os.WriteFile(path, []byte("current"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err := Execute(context.Background(), "write_file", map[string]any{
+	_, err := Execute(context.Background(), "write", map[string]any{
 		"path":            "report.md",
 		"expected_sha256": strings.Repeat("0", 64),
 		"content":         "replacement",
@@ -113,60 +113,9 @@ func TestWriteFileRejectsStaleExpectedSHA(t *testing.T) {
 	}
 }
 
-func TestAppendFileBuildsReportAtomically(t *testing.T) {
-	root := t.TempDir()
-	expectedSHA := ""
-	for i, section := range []string{"# Report\n\n", "## One\nαβγ\n", "## Two\nfinal\n"} {
-		args := map[string]any{"path": "report.md", "content": section}
-		if expectedSHA != "" {
-			args["expected_sha256"] = expectedSHA
-		}
-		out, err := Execute(context.Background(), "append_file", args, Env{Root: root})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(out, "atomic: yes") || !strings.Contains(out, "bytes_appended:") {
-			t.Fatalf("append %d missing metadata: %q", i, out)
-		}
-		expectedSHA = outputField(out, "sha256")
-		if len(expectedSHA) != 64 {
-			t.Fatalf("append %d returned invalid sha256: %q", i, expectedSHA)
-		}
-	}
-	data, err := os.ReadFile(filepath.Join(root, "report.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(data) != "# Report\n\n## One\nαβγ\n## Two\nfinal\n" {
-		t.Fatalf("unexpected report: %q", data)
-	}
-	assertNoWriteTemps(t, root)
-}
-
-func TestAppendFileRejectsStaleExpectedSHA(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, "report.md")
-	if err := os.WriteFile(path, []byte("first\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	_, err := Execute(context.Background(), "append_file", map[string]any{
-		"path": "report.md", "expected_sha256": strings.Repeat("f", 64), "content": "second\n",
-	}, Env{Root: root})
-	if err == nil || !strings.Contains(err.Error(), "FILE_CHANGED") {
-		t.Fatalf("expected stale append checksum error, got %v", err)
-	}
-	data, readErr := os.ReadFile(path)
-	if readErr != nil {
-		t.Fatal(readErr)
-	}
-	if string(data) != "first\n" {
-		t.Fatalf("stale append changed destination: %q", data)
-	}
-}
-
 func TestNativeWriterRejectsPayloadAboveOneMiBWithoutCreatingFile(t *testing.T) {
 	root := t.TempDir()
-	_, err := Execute(context.Background(), "write_file", map[string]any{
+	_, err := Execute(context.Background(), "write", map[string]any{
 		"path": "too-large.md", "content": strings.Repeat("x", MaxNativeWriteBytes+1),
 	}, Env{Root: root})
 	if err == nil || !strings.Contains(err.Error(), "at most") {
@@ -185,7 +134,7 @@ func TestCanceledWriteLeavesExistingFileUntouched(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := Execute(ctx, "write_file", map[string]any{
+	_, err := Execute(ctx, "write", map[string]any{
 		"path": "a.txt", "content": strings.Repeat("x", 1<<20),
 	}, Env{Root: root})
 	if err == nil || err != context.Canceled {
@@ -199,7 +148,7 @@ func TestCanceledWriteLeavesExistingFileUntouched(t *testing.T) {
 }
 
 func TestWriteFileSchemaDoesNotRequireOverwriteFlag(t *testing.T) {
-	schemas := Schemas([]string{"write_file"})
+	schemas := Schemas([]string{"write"})
 	if len(schemas) != 1 {
 		t.Fatal("missing write_file schema")
 	}
@@ -213,7 +162,7 @@ func TestWriteFileSchemaDoesNotRequireOverwriteFlag(t *testing.T) {
 }
 
 func TestNativeWriterSchemasAdvertisePathBeforeContent(t *testing.T) {
-	for _, name := range []string{"write_file", "append_file"} {
+	for _, name := range []string{"write"} {
 		schemas := Schemas([]string{name})
 		if len(schemas) != 1 {
 			t.Fatalf("missing schema for %s", name)
@@ -267,22 +216,13 @@ func itoa(value int) string {
 }
 
 func TestNativeFileToolSchemasExplainLimitsAndNewlines(t *testing.T) {
-	writeDef, ok := Get("write_file")
+	writeDef, ok := Get("write")
 	if !ok {
-		t.Fatal("write_file not registered")
+		t.Fatal("write not registered")
 	}
-	appendDef, ok := Get("append_file")
-	if !ok {
-		t.Fatal("append_file not registered")
-	}
-	for _, value := range []string{"1,048,576", "1 MiB", "append_file"} {
+	for _, value := range []string{"1,048,576", "1 MiB"} {
 		if !strings.Contains(writeDef.Description, value) {
-			t.Fatalf("write_file description missing %q: %s", value, writeDef.Description)
-		}
-	}
-	for _, value := range []string{"1,048,576", "67,108,864", "no newline"} {
-		if !strings.Contains(appendDef.Description, value) {
-			t.Fatalf("append_file description missing %q: %s", value, appendDef.Description)
+			t.Fatalf("write description missing %q: %s", value, writeDef.Description)
 		}
 	}
 }

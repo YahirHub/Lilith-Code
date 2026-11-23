@@ -21,189 +21,24 @@ const (
 
 func init() {
 	register(Definition{
-		Name: "list_skills",
-		Description: "List the user/project skills available to this Lilith session without reading their full SKILL.md files. " +
-			"Optionally filter by name or description. Use this to discover a skill before searching or reading it.",
-		PromptSnippet: "List available skills and their compact metadata",
+		Name: "skill",
+		Description: "Load a skill by name from the <available_skills> list. Returns the skill's SKILL.md instructions; pass `path` to read one of its referenced resources instead, with offset/limit pagination for large files. " +
+			"If the current task matches an available skill's description, load it before inspecting the project, editing files, running commands, or answering.",
+		PromptSnippet: "Load a skill's instructions (SKILL.md) or one of its resources",
 		PromptGuidelines: []string{
-			"For large skills, discover them with list_skills and use skill_search/skill_files before reading full resources.",
+			"When an available skill clearly matches the user's task, load its complete SKILL.md first with skill; if the result says more lines are available, continue with offset until the main file is complete before substantive project actions.",
 		},
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"query": map[string]any{
+				"name": map[string]any{
 					"type":        "string",
-					"description": "Optional words to match against skill name and description.",
-				},
-				"source": map[string]any{
-					"type":        "string",
-					"enum":        []string{"builtin", "user", "project"},
-					"description": "Optional source filter.",
-				},
-				"limit": map[string]any{
-					"type":        "integer",
-					"minimum":     1,
-					"maximum":     maxSkillListLimit,
-					"default":     defaultSkillListLimit,
-					"description": "Maximum skills to return.",
-				},
-			},
-		},
-		Run: runListSkills,
-	})
-
-	register(Definition{
-		Name: "skill_search",
-		Description: "Search recursively inside one skill and return only the highest-scoring matching snippets and resource paths. " +
-			"This is the preferred way to navigate large references, examples, scripts, templates and assets without loading whole files. " +
-			"Search is deterministic and local; binary assets can match by path/name.",
-		PromptSnippet: "Search one skill and return the most relevant bounded snippets/resources",
-		PromptGuidelines: []string{
-			"A matching skill's SKILL.md must be loaded with skill_read before project work; skill_search is for its large secondary resources, not a substitute for the main instructions.",
-			"Narrow skill_search with path, pattern, kinds or extensions when possible, then use bounded skill_read for the exact result/range you need.",
-		},
-		Parameters: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"skill": map[string]any{
-					"type":        "string",
-					"description": "Skill name, for example bootstrap-ui-design.",
-				},
-				"query": map[string]any{
-					"type":        "string",
-					"description": "Text or regex to search for. Results are ranked by local match relevance.",
-				},
-				"path": map[string]any{
-					"type":        "string",
-					"description": "Optional skill-relative directory/file scope, e.g. references or assets/snippets.",
-				},
-				"pattern": map[string]any{
-					"type":        "string",
-					"description": "Optional glob-like skill-relative path filter, e.g. assets/**/*.html.",
-				},
-				"kinds": map[string]any{
-					"type": "array",
-					"items": map[string]any{
-						"type": "string",
-						"enum": []string{"instructions", "reference", "script", "asset", "example", "test", "other"},
-					},
-					"description": "Optional resource-kind filters.",
-				},
-				"extensions": map[string]any{
-					"type":        "array",
-					"items":       map[string]any{"type": "string"},
-					"description": "Optional extensions such as md, html, css or py.",
-				},
-				"regex": map[string]any{
-					"type":        "boolean",
-					"default":     false,
-					"description": "Treat query as a Go regular expression instead of words.",
-				},
-				"case_sensitive": map[string]any{
-					"type":        "boolean",
-					"default":     false,
-					"description": "Use case-sensitive matching.",
-				},
-				"include_maintenance": map[string]any{
-					"type":        "boolean",
-					"default":     false,
-					"description": "Also search maintainer-only files such as AGENTS.md/README.md. Normally leave false.",
-				},
-				"limit": map[string]any{
-					"type":        "integer",
-					"minimum":     1,
-					"maximum":     24,
-					"default":     8,
-					"description": "Maximum ranked results to return.",
-				},
-				"context_lines": map[string]any{
-					"type":        "integer",
-					"minimum":     0,
-					"maximum":     8,
-					"default":     2,
-					"description": "Context lines around each text match.",
-				},
-			},
-			"required": []string{"skill", "query"},
-		},
-		Run: runSkillSearch,
-	})
-
-	register(Definition{
-		Name: "skill_files",
-		Description: "List files/resources inside one skill without reading their contents. " +
-			"Filter by path, glob-like pattern, kind or extension to discover references, scripts, templates, snippets, examples and binary assets cheaply.",
-		PromptSnippet: "List/filter a skill's resources without loading file contents",
-		PromptGuidelines: []string{
-			"Use skill_files to discover assets/scripts/references before choosing a specific file to search or read.",
-		},
-		Parameters: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"skill": map[string]any{
-					"type":        "string",
-					"description": "Skill name.",
-				},
-				"path": map[string]any{
-					"type":        "string",
-					"description": "Optional skill-relative directory/file scope.",
-				},
-				"pattern": map[string]any{
-					"type":        "string",
-					"description": "Optional glob-like path filter, e.g. assets/snippets/*.html.",
-				},
-				"kinds": map[string]any{
-					"type": "array",
-					"items": map[string]any{
-						"type": "string",
-						"enum": []string{"instructions", "reference", "script", "asset", "example", "test", "other"},
-					},
-					"description": "Optional resource-kind filters.",
-				},
-				"extensions": map[string]any{
-					"type":        "array",
-					"items":       map[string]any{"type": "string"},
-					"description": "Optional extension filters.",
-				},
-				"include_maintenance": map[string]any{
-					"type":        "boolean",
-					"default":     false,
-					"description": "Also list maintainer-only files such as AGENTS.md/README.md.",
-				},
-				"limit": map[string]any{
-					"type":        "integer",
-					"minimum":     1,
-					"maximum":     maxSkillFileLimit,
-					"default":     defaultSkillFileLimit,
-					"description": "Maximum resources to return.",
-				},
-			},
-			"required": []string{"skill"},
-		},
-		Run: runSkillFiles,
-	})
-
-	register(Definition{
-		Name: "skill_read",
-		Description: "Load a skill's instructions or read a bounded line range from one of its resources. Path defaults to SKILL.md. " +
-			"If the current task matches an available skill description, call skill_read for that skill's SKILL.md before inspecting the project, editing files, running commands, or answering; if more SKILL.md lines are reported, keep reading until the main skill is complete. " +
-			"For large secondary references/scripts/assets, use skill_search first and then bounded offset/limit reads. Binary assets return metadata only.",
-		PromptSnippet: "Read a bounded line range from a selected skill resource",
-		PromptGuidelines: []string{
-			"When an available skill clearly matches the user's task, load its complete SKILL.md first with skill_read; if the result says more lines are available, continue until the main file is complete before substantive project actions.",
-			"For secondary references and scripts, read only the range needed and use skill_search first when the resource is large.",
-		},
-		Parameters: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"skill": map[string]any{
-					"type":        "string",
-					"description": "Skill name.",
+					"description": "Skill name or id from the <available_skills> list.",
 				},
 				"path": map[string]any{
 					"type":        "string",
 					"default":     "SKILL.md",
-					"description": "Skill-relative resource path.",
+					"description": "Skill-relative resource path (default SKILL.md).",
 				},
 				"offset": map[string]any{
 					"type":        "integer",
@@ -219,9 +54,16 @@ func init() {
 					"description": "Maximum lines to return.",
 				},
 			},
-			"required": []string{"skill"},
+			"required": []string{"name"},
 		},
-		Run: runSkillRead,
+		Run: func(ctx context.Context, args map[string]any, env Env) (string, error) {
+			translated := make(map[string]any, len(args)+1)
+			for k, v := range args {
+				translated[k] = v
+			}
+			translated["skill"] = str(args, "name")
+			return runSkillRead(ctx, translated, env)
+		},
 	})
 }
 
@@ -404,10 +246,10 @@ func runSkillRead(_ context.Context, args map[string]any, env Env) (string, erro
 		b.WriteByte('\n')
 	}
 	if res.ByteTruncated {
-		b.WriteString("[output truncated by safety cap; use skill_search or a narrower line range]\n")
+		b.WriteString("[output truncated by safety cap; use a narrower line range]\n")
 	}
 	if res.Truncated && !res.ByteTruncated {
-		fmt.Fprintf(&b, "[more available: call skill_read with offset=%d]\n", res.EndLine+1)
+		fmt.Fprintf(&b, "[more available: call skill again with offset=%d]\n", res.EndLine+1)
 	}
 	return b.String(), nil
 }

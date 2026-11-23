@@ -9,7 +9,7 @@ import (
 // MaxInlineFileWriteCommandBytes is deliberately lower than Windows/process
 // command-line limits. Provider/tool argument streaming can truncate before the
 // shell sees a syntactically complete heredoc, so large inline payloads belong
-// in Lilith's native write_file/append_file tools instead.
+// in Lilith's native write tool instead.
 const MaxInlineFileWriteCommandBytes = 6 << 10
 
 var (
@@ -30,7 +30,7 @@ func validateCommandSafety(command string) error {
 		delimiter := command[match[2]:match[3]]
 		allowTabs := strings.HasPrefix(command[match[0]:match[1]], "<<-")
 		if !hasHeredocTerminator(command[match[1]:], delimiter, allowTabs) {
-			return fmt.Errorf("incomplete shell heredoc blocked before execution: delimiter %q was not found. No command was run and no file was partially written; use write_file or append_file", delimiter)
+			return fmt.Errorf("incomplete shell heredoc blocked before execution: delimiter %q was not found. No command was run and no file was partially written; use the write tool", delimiter)
 		}
 	}
 	for _, match := range powerShellHereStringStart.FindAllStringSubmatchIndex(command, -1) {
@@ -39,7 +39,7 @@ func validateCommandSafety(command string) error {
 		}
 		quote := command[match[2]:match[3]]
 		if !hasPowerShellHereStringTerminator(command[match[1]:], quote) {
-			return fmt.Errorf("incomplete PowerShell here-string blocked before execution: closing %s@ was not found. No command was run and no file was partially written; use write_file or append_file", quote)
+			return fmt.Errorf("incomplete PowerShell here-string blocked before execution: closing %s@ was not found. No command was run and no file was partially written; use the write tool", quote)
 		}
 	}
 	if len([]byte(command)) <= MaxInlineFileWriteCommandBytes {
@@ -49,7 +49,7 @@ func validateCommandSafety(command string) error {
 	largeHeredoc := len(starts) > 0 || powerShellHereStringStart.MatchString(command)
 	largeInlineWrite := inlineWriterPattern.MatchString(command) && (strings.Contains(command, ">") || strings.Contains(lower, "set-content") || strings.Contains(lower, "add-content") || strings.Contains(lower, "out-file") || strings.Contains(lower, "writealltext") || strings.Contains(lower, "appendalltext"))
 	if largeHeredoc || largeInlineWrite {
-		return fmt.Errorf("inline file-writing command blocked before execution: %d bytes exceeds the safe %d-byte limit. Use write_file for complete content or append_file for bounded sections; no command was run", len([]byte(command)), MaxInlineFileWriteCommandBytes)
+		return fmt.Errorf("inline file-writing command blocked before execution: %d bytes exceeds the safe %d-byte limit. Use the write tool for file content; no command was run", len([]byte(command)), MaxInlineFileWriteCommandBytes)
 	}
 	return nil
 }

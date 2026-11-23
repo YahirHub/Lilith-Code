@@ -1,6 +1,6 @@
 package tools
 
-// apply_diff tool: apply a minimal unified diff to a file. Inspired by pi.dev's
+// patch tool: apply a unified diff to one or more files. Inspired by pi.dev's
 // edit-diff tool. Supports the standard hunk format:
 //
 //   @@ -oldStart,oldLen +newStart,newLen @@
@@ -19,55 +19,124 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"github.com/lilith/li/internal/models"
 )
 
 func init() {
 	register(Definition{
-		Name: "apply_diff",
-		Description: "Apply a unified diff to a single existing file. Use this instead of str_replace when a change spans many hunks or when you already have a diff. " +
-			"The `diff` argument must use standard `@@ -old,len +new,len @@` hunks; optional file headers are accepted. " +
-			"The current file is read and every context/removal line is validated at execution time before writing, so a separate read_files call is recommended for understanding but is not a runtime prerequisite. " +
-			"The operation is atomic and preserves UTF-8 BOM plus the file's CRLF/LF style. Do not use apply_diff to create a new file.",
-		PromptSnippet: "Apply a validated unified diff to an existing file",
+		Name: "patch",
+		Description: "Apply a unified diff patch to one or more existing files. patchText uses the standard format with `--- a/path` / `+++ b/path` headers and `@@ -old,len +new,len @@` hunks; " +
+			"multiple files are separated by their own headers (or `diff --git` lines). Every context/removal line is validated against the current file before writing. " +
+			"Only offered to GPT-5-class models; other models use edit.",
+		PromptSnippet: "Apply a validated unified diff patch (GPT-5+ only)",
 		PromptGuidelines: []string{
-			"Use apply_diff for existing-file changes when you already have a unified patch or when a change is clearer as multiple hunks.",
 			"If a hunk mismatches current content, read the affected region and regenerate the patch; do not retry stale context.",
 		},
-		Mutating: true,
+		Mutating:  true,
+		Available: func(env Env) bool { return models.SupportsPatchTool(env.ModelID) },
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"path": map[string]any{"type": "string", "description": "Path of the existing file to patch (project-relative or absolute)."},
-				"diff": map[string]any{"type": "string", "description": "Unified diff body. Include at least one `@@ ... @@` hunk header."},
+				"patchText": map[string]any{"type": "string", "description": "The full unified diff, including file headers (`--- a/path`, `+++ b/path`) and at least one `@@ ... @@` hunk per file."},
 			},
-			"required": []string{"path", "diff"},
+			"required": []string{"patchText"},
 		},
 		Run: func(ctx context.Context, args map[string]any, env Env) (string, error) {
-			rel := str(args, "path")
-			full, err := resolve(env.Root, rel)
-			if err != nil {
-				return "", err
+			patchText := normalizeToLF(str(args, "patchText"))
+			sections := splitPatchSections(patchText)
+			if len(sections) == 0 {
+				// Headerless patch: fall back to an explicit path argument.
+				if rel := str(args, "path"); rel != "" {
+					sections = []patchSection{{path: rel, body: patchText}}
+				} else {
+					return "", errors.New("patchText contains no file headers (--- a/path / +++ b/path) and no path was given; include the standard headers so each hunk knows its target file")
+				}
 			}
-			mu := lockFile(full)
-			mu.Lock()
-			defer mu.Unlock()
-			data, err := os.ReadFile(full)
-			if err != nil {
-				return "", err
+			var results []string
+			for _, sec := range sections {
+				msg, err := applyPatchToFile(ctx, env, sec.path, sec.body)
+				if err != nil {
+					if len(results) > 0 {
+						return "", fmt.Errorf("%s (already applied: %s)", err, strings.Join(results, "; "))
+					}
+					return "", err
+				}
+				results = append(results, msg)
 			}
-			bom, content := stripUTF8BOM(string(data))
-			ending := detectLineEnding(content)
-			out, hunks, err := applyUnifiedDiff(normalizeToLF(content), normalizeToLF(str(args, "diff")), rel)
-			if err != nil {
-				return "", err
-			}
-			final := bom + restoreLineEndings(out, ending)
-			if _, err := atomicWriteFile(ctx, full, []byte(final), 0o644); err != nil {
-				return "", err
-			}
-			return fmt.Sprintf("patched %s (%d hunk(s) applied).", rel, hunks), nil
+			return strings.Join(results, "\n"), nil
 		},
 	})
+}
+
+type patchSection struct {
+	path string
+	body string
+}
+
+// splitPatchSections splits a multi-file unified diff into per-file sections
+// using the `+++ b/<path>` header of each file block. A diff without any
+// `+++` header yields no sections.
+func splitPatchSections(patchText string) []patchSection {
+	lines := strings.Split(patchText, "\n")
+	var sections []patchSection
+	var cur *patchSection
+	flush := func() {
+		if cur != nil {
+			sections = append(sections, *cur)
+			cur = nil
+		}
+	}
+	for _, line := range lines {
+		if strings.HasPrefix(line, "+++ ") {
+			target := strings.TrimSpace(strings.TrimPrefix(line, "+++ "))
+			target = strings.TrimPrefix(target, "b/")
+			if target == "/dev/null" {
+				target = ""
+			}
+			flush()
+			cur = &patchSection{path: target}
+			cur.body += line + "\n"
+			continue
+		}
+		if cur == nil {
+			continue
+		}
+		cur.body += line + "\n"
+	}
+	flush()
+	out := sections[:0]
+	for _, sec := range sections {
+		if sec.path != "" && strings.Contains(sec.body, "@@") {
+			out = append(out, sec)
+		}
+	}
+	return out
+}
+
+func applyPatchToFile(ctx context.Context, env Env, rel, diff string) (string, error) {
+	full, err := resolve(env.Root, rel)
+	if err != nil {
+		return "", err
+	}
+	mu := lockFile(full)
+	mu.Lock()
+	defer mu.Unlock()
+	data, err := os.ReadFile(full)
+	if err != nil {
+		return "", err
+	}
+	bom, content := stripUTF8BOM(string(data))
+	ending := detectLineEnding(content)
+	out, hunks, err := applyUnifiedDiff(normalizeToLF(content), diff, rel)
+	if err != nil {
+		return "", err
+	}
+	final := bom + restoreLineEndings(out, ending)
+	if _, err := atomicWriteFile(ctx, full, []byte(final), 0o644); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("patched %s (%d hunk(s) applied).", rel, hunks), nil
 }
 
 // applyUnifiedDiff parses `diff` and returns the patched content. It ignores

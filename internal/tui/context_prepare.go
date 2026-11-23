@@ -36,7 +36,7 @@ func (m *ChatModel) prepareRequestMessages(mode planstate.Mode) []openai.Message
 	// system prompt just like Claude Code's CLAUDE.md user-message layer.
 	// OpenCode layout: the system prefix stays minimal and byte-stable so
 	// provider prompt caches survive; the skills catalogue (names +
-	// descriptions only, content loads on demand via skill_read) travels in
+	// descriptions only, content loads on demand via skill) travels in
 	// the user-layer instruction messages below, not in the system prompt.
 	systemContent := systemPrompt(m.activeTools, "", m.agentsBlock(), "", "")
 	if m.codeIntel != nil {
@@ -124,7 +124,7 @@ func protectedTailStart(history []openai.Message, userTurns int) int {
 
 func keepToolResultVerbatim(name string) bool {
 	switch name {
-	case "skill_read", "todo_write", "plan_question", "plan_exit":
+	case "skill", "todowrite", "question", "plan_exit":
 		return true
 	default:
 		return false

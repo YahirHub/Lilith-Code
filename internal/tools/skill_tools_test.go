@@ -11,46 +11,21 @@ import (
 	"github.com/lilith/li/internal/skills"
 )
 
-func TestSkillToolsSearchListReadAndDiscover(t *testing.T) {
+func TestSkillToolLoadsInstructionsAndResources(t *testing.T) {
 	t.Parallel()
 	sk := makeToolSkillFixture(t)
 	env := Env{Skills: []skills.Skill{sk}}
 
-	out, err := Execute(context.Background(), "list_skills", map[string]any{"query": "bootstrap"}, env)
+	out, err := Execute(context.Background(), "skill", map[string]any{"name": "bootstrap-ui-design"}, env)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "bootstrap-ui-design") || strings.Contains(out, "SKILL.md") {
-		t.Fatalf("unexpected compact skill catalog:\n%s", out)
+	if !strings.Contains(out, "== skill:bootstrap-ui-design/SKILL.md ==") {
+		t.Fatalf("unexpected skill load:\n%s", out)
 	}
 
-	out, err = Execute(context.Background(), "skill_search", map[string]any{
-		"skill":         "bootstrap-ui-design",
-		"query":         "notification dropdown",
-		"kinds":         []any{"asset", "reference"},
-		"limit":         float64(3),
-		"context_lines": float64(1),
-	}, env)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out, "assets/snippets/notification-dropdown.html") || !strings.Contains(out, "score=") {
-		t.Fatalf("unexpected ranked search output:\n%s", out)
-	}
-
-	out, err = Execute(context.Background(), "skill_files", map[string]any{
-		"skill": "bootstrap-ui-design",
-		"kinds": []any{"script"},
-	}, env)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out, "scripts/audit.py") || strings.Contains(out, "AGENTS.md") {
-		t.Fatalf("unexpected resource listing:\n%s", out)
-	}
-
-	out, err = Execute(context.Background(), "skill_read", map[string]any{
-		"skill":  "bootstrap-ui-design",
+	out, err = Execute(context.Background(), "skill", map[string]any{
+		"name":   "bootstrap-ui-design",
 		"path":   "references/dropdowns.md",
 		"offset": float64(2),
 		"limit":  float64(1),
@@ -63,26 +38,7 @@ func TestSkillToolsSearchListReadAndDiscover(t *testing.T) {
 	}
 }
 
-func TestToolSearchCanMaterializeSkillTools(t *testing.T) {
-	t.Parallel()
-	var enabled []string
-	env := Env{Materialize: func(names []string) { enabled = append(enabled, names...) }}
-	out, err := Execute(context.Background(), "tool_search", map[string]any{"query": "search skill"}, env)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !containsString(enabled, "skill_search") {
-		t.Fatalf("skill_search not materialized: %v\n%s", enabled, out)
-	}
-	if containsString(enabled, "code_search") {
-		t.Fatalf("skill-specific discovery should not materialize project code_search: %v", enabled)
-	}
-	if !strings.Contains(out, "skill_search") {
-		t.Fatalf("tool_search output missing skill_search:\n%s", out)
-	}
-}
-
-func TestSkillReadLoadsLargeMainSkillByDefault(t *testing.T) {
+func TestSkillLoadsLargeMainSkillByDefault(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	var body strings.Builder
@@ -94,7 +50,7 @@ func TestSkillReadLoadsLargeMainSkillByDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	sk := skills.Skill{Name: "large-skill", Description: "Large test skill.", FilePath: path, BaseDir: root, Source: "project"}
-	out, err := Execute(context.Background(), "skill_read", map[string]any{"skill": "large-skill"}, Env{Skills: []skills.Skill{sk}})
+	out, err := Execute(context.Background(), "skill", map[string]any{"name": "large-skill"}, Env{Skills: []skills.Skill{sk}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,34 +62,20 @@ func TestSkillReadLoadsLargeMainSkillByDefault(t *testing.T) {
 	}
 }
 
-func TestWithSkillToolsKeepsSkillBootstrapSurfaceAvailable(t *testing.T) {
+func TestSkillToolPromptRequiresMainSkillFirst(t *testing.T) {
 	t.Parallel()
-	got := WithSkillTools([]string{"tool_search", "read_files"}, true)
-	for _, want := range []string{"tool_search", "read_files", "skill_read", "skill_search", "skill_files"} {
-		if !containsString(got, want) {
-			t.Fatalf("missing %s from skill-aware tool set: %v", want, got)
-		}
-	}
-	without := WithSkillTools([]string{"tool_search"}, false)
-	if containsString(without, "skill_read") || containsString(without, "skill_search") || containsString(without, "skill_files") {
-		t.Fatalf("skill tools should stay lazy when there are no visible skills: %v", without)
-	}
-}
-
-func TestSkillToolPromptRequiresMainSkillBeforeSecondarySearch(t *testing.T) {
-	t.Parallel()
-	lines, guidelines := PromptInfo([]string{"skill_read", "skill_search"})
+	lines, guidelines := PromptInfo([]string{"skill"})
 	joined := strings.Join(append(lines, guidelines...), "\n")
-	for _, want := range []string{"SKILL.md", "must be loaded", "not a substitute"} {
+	for _, want := range []string{"SKILL.md", "load its complete SKILL.md first"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("skill prompt metadata missing %q:\n%s", want, joined)
 		}
 	}
 }
 
-func TestSkillReadRejectsUnknownSkill(t *testing.T) {
+func TestSkillRejectsUnknownSkill(t *testing.T) {
 	t.Parallel()
-	_, err := Execute(context.Background(), "skill_read", map[string]any{"skill": "missing"}, Env{})
+	_, err := Execute(context.Background(), "skill", map[string]any{"name": "missing"}, Env{})
 	if err == nil || !strings.Contains(err.Error(), "not available") {
 		t.Fatalf("expected useful missing-skill error, got %v", err)
 	}

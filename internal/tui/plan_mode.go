@@ -287,7 +287,7 @@ func (m *ChatModel) planWidgetView(_ int) string {
 	return accent.Render("PLAN LISTO") + muted.Render(" · Tab: Build · /plan show")
 }
 
-func isPlanQuestionToolName(name string) bool { return name == "plan_question" }
+func isPlanQuestionToolName(name string) bool { return name == "question" }
 func isPlanExitToolName(name string) bool     { return name == "plan_exit" }
 
 func (m *ChatModel) rememberToolsForMode(mode planstate.Mode, names []string) []string {

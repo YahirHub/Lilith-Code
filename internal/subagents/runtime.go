@@ -507,7 +507,7 @@ func run(ctx context.Context, cfg Config, req tools.AgentRequest, taskLeaseHeld 
 		if err := policy.validate(name, def, args); err != nil {
 			return err
 		}
-		if child.WorktreeRoot != "" && name == "run_terminal_command" {
+		if child.WorktreeRoot != "" && name == "shell" {
 			return validateWorktreeCommand(toolCommand(args), originalRoot)
 		}
 		return nil
@@ -780,7 +780,7 @@ func allAgentToolCalls(calls []openai.ToolCall) bool {
 	}
 	for _, call := range calls {
 		name := strings.ToLower(strings.TrimSpace(call.Function.Name))
-		if name != "agent" && name != "task" {
+		if name != "subagent" && name != "agent" && name != "task" {
 			return false
 		}
 	}
@@ -881,7 +881,7 @@ type toolPolicy struct {
 }
 
 func newToolPolicy(a agents.Agent, mode planstate.Mode, background bool) toolPolicy {
-	p := toolPolicy{mode: mode, background: background, deny: map[string]bool{"plan_question": true, "plan_exit": true}}
+	p := toolPolicy{mode: mode, background: background, deny: map[string]bool{"question": true, "plan_exit": true}}
 	if len(a.Tools) > 0 {
 		p.allow = map[string]bool{}
 		for _, external := range a.Tools {
@@ -929,11 +929,11 @@ func (p toolPolicy) visible(name string, def tools.Definition) bool {
 
 func backgroundBuiltinAllowed(name string) bool {
 	switch name {
-	case "Agent", "read_files", "list_directory", "glob", "code_search", "code_intel_status",
+	case "subagent", "read", "glob", "grep", "code_intel_status",
 		"code_symbols", "code_references", "code_graph", "code_context",
-		"code_semantic", "code_scip_search", "run_terminal_command",
-		"str_replace", "apply_diff", "create_file", "write_file", "append_file", "read_url", "web_search", "todo_write",
-		"list_skills", "skill_read", "skill_search", "skill_files", "tool_search",
+		"code_semantic", "code_scip_search", "shell",
+		"edit", "patch", "write", "webfetch", "websearch", "todowrite",
+		"skill",
 		"memory_read", "memory_write":
 		return true
 	default:
@@ -1013,8 +1013,8 @@ func (p toolPolicy) initialTools(prompt string, env tools.Env) []string {
 	// lazy-tool selection: the worker's own system prompt explicitly advertises
 	// the roster, so Agent must be in the schema from its first turn. Agents that
 	// declare an explicit tools allowlist still control this via p.allow above.
-	if env.RunAgent != nil && p.allowsName("Agent") {
-		names = append(names, "Agent")
+	if env.RunAgent != nil && p.allowsName("subagent") {
+		names = append(names, "subagent")
 	}
 	// An inherited Claude agent has access to all tools, but Lilith keeps the
 	// rest of its registry lazy: tool_search can materialize any policy-allowed
@@ -1032,31 +1032,31 @@ func mapExternalTool(raw string) []string {
 	}
 	switch strings.ToLower(v) {
 	case "read", "read_files":
-		return []string{"read_files"}
+		return []string{"read"}
 	case "glob":
 		return []string{"glob"}
 	case "grep", "search", "code_search":
-		return []string{"code_search"}
+		return []string{"grep"}
 	case "list", "list_directory":
-		return []string{"list_directory"}
+		return []string{"read"}
 	case "bash", "powershell", "run_terminal_command":
-		return []string{"run_terminal_command"}
+		return []string{"shell"}
 	case "edit":
-		return []string{"str_replace", "apply_diff"}
+		return []string{"edit", "patch"}
 	case "write":
-		return []string{"create_file", "write_file", "append_file", "str_replace", "apply_diff"}
+		return []string{"write", "edit", "patch"}
 	case "webfetch", "read_url":
-		return []string{"read_url"}
+		return []string{"webfetch"}
 	case "websearch", "web_search":
-		return []string{"web_search"}
+		return []string{"websearch"}
 	case "todowrite", "todo_write":
-		return []string{"todo_write"}
+		return []string{"todowrite"}
 	case "skill":
-		return []string{"list_skills", "skill_read", "skill_search", "skill_files"}
+		return []string{"skill"}
 	case "toolsearch", "tool_search":
-		return []string{"tool_search"}
+		return nil // no meta-tool: the full set is always visible
 	case "agent", "task":
-		return []string{"Agent"}
+		return []string{"subagent"}
 	default:
 		if _, ok := tools.Get(v); ok {
 			return []string{v}
@@ -1071,27 +1071,27 @@ func mapExternalTool(raw string) []string {
 func mapPermissionKey(key string) []string {
 	switch strings.ToLower(strings.TrimSpace(key)) {
 	case "read":
-		return []string{"read_files"}
+		return []string{"read"}
 	case "edit":
-		return []string{"create_file", "write_file", "append_file", "str_replace", "apply_diff"}
+		return []string{"write", "edit", "patch"}
 	case "glob":
 		return []string{"glob"}
 	case "grep":
-		return []string{"code_search"}
+		return []string{"grep"}
 	case "list":
-		return []string{"list_directory"}
+		return []string{"read"}
 	case "bash":
-		return []string{"run_terminal_command"}
+		return []string{"shell"}
 	case "task", "agent":
-		return []string{"Agent"}
+		return []string{"subagent"}
 	case "todowrite":
-		return []string{"todo_write"}
+		return []string{"todowrite"}
 	case "webfetch":
-		return []string{"read_url"}
+		return []string{"webfetch"}
 	case "websearch":
-		return []string{"web_search"}
+		return []string{"websearch"}
 	case "skill":
-		return []string{"list_skills", "skill_read", "skill_search", "skill_files"}
+		return []string{"skill"}
 	default:
 		return []string{key}
 	}
@@ -1264,23 +1264,23 @@ func uniqueSorted(in []string) []string {
 
 func claudeToolName(name string) string {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "run_terminal_command":
+	case "shell":
 		return "Bash"
-	case "read_files":
+	case "read":
 		return "Read"
-	case "glob", "list_directory":
+	case "glob":
 		return "Glob"
-	case "code_search":
+	case "grep":
 		return "Grep"
-	case "create_file", "write_file", "append_file":
+	case "write":
 		return "Write"
-	case "str_replace", "apply_diff":
+	case "edit", "patch":
 		return "Edit"
-	case "read_url":
+	case "webfetch":
 		return "WebFetch"
-	case "web_search":
+	case "websearch":
 		return "WebSearch"
-	case "agent", "task":
+	case "subagent":
 		return "Agent"
 	default:
 		return name

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -34,7 +35,7 @@ func newWriteFileParameters() writeFileParameters {
 			},
 			Content: map[string]any{
 				"type":        "string",
-				"description": "Complete final content. Maximum 1,048,576 bytes (1 MiB) per call. The write is native and atomic; do not wrap it in shell commands, heredocs or base64. For larger documents, create the first section with write_file and continue with append_file.",
+				"description": "Complete final content. Maximum 1,048,576 bytes (1 MiB) per call. The write is native and atomic; do not wrap it in shell commands, heredocs or base64.",
 			},
 		},
 		Required: []string{"path", "content"},
@@ -81,14 +82,14 @@ func newAppendFileParameters() appendFileParameters {
 
 func init() {
 	register(Definition{
-		Name: "write_file",
-		Description: "Write complete file content directly through Lilith without a shell. Each call accepts at most 1,048,576 bytes (1 MiB); larger documents must be assembled with append_file. The operation uses a temporary file, verifies the exact byte count and SHA-256, then atomically creates or replaces the destination. " +
-			"If the target already exists, write_file overwrites it by default. Use optional `expected_sha256` when the caller wants optimistic concurrency protection against a file that changed since it was read. " +
-			"Use this for generated reports or intentional full-file regeneration, not for small source edits where str_replace/apply_diff is safer.",
-		PromptSnippet: "Atomically create or intentionally replace a complete file without shell redirection",
+		Name: "write",
+		Description: "Write a file with the given content, creating parent directories as needed. If the file exists it is replaced atomically; " +
+			"if it does not exist it is created. Each call accepts at most 1,048,576 bytes (1 MiB) of content. " +
+			"Use edit for small changes to existing files instead of rewriting the whole file.",
+		PromptSnippet: "Create or replace a complete file atomically",
 		PromptGuidelines: []string{
-			"Use write_file for complete generated documents up to 1 MiB per call and intentional full-file regeneration. Existing targets are replaced directly; use expected_sha256 when you need to reject a replacement if the file changed since you inspected it. For larger documents, write the first complete section and continue with append_file.",
-			"Never create long files with shell heredocs, printf, PowerShell here-strings or base64. Pass the content directly to write_file, or build it section-by-section with append_file.",
+			"Use write for new files and intentional full-file regeneration; use edit for small changes to existing files.",
+			"Never create files with shell heredocs, printf, PowerShell here-strings or base64. Pass the content directly to write.",
 		},
 		Mutating:   true,
 		Parameters: newWriteFileParameters(),
@@ -100,7 +101,7 @@ func init() {
 			}
 			content := []byte(str(args, "content"))
 			if len(content) > MaxNativeWriteBytes {
-				return "", fmt.Errorf("content is %d bytes; write_file accepts at most %d bytes (1 MiB) per call. Use append_file in smaller complete sections", len(content), MaxNativeWriteBytes)
+				return "", fmt.Errorf("content is %d bytes; write accepts at most %d bytes (1 MiB) per call. Split the content across multiple files or reduce the document size", len(content), MaxNativeWriteBytes)
 			}
 			mu := lockFile(full)
 			mu.Lock()
@@ -119,6 +120,9 @@ func init() {
 			} else if expectedSHA != "" {
 				return "", fmt.Errorf("FILE_CHANGED: %s does not exist, but expected_sha256 was supplied. Re-read the path before writing", rel)
 			}
+			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+				return "", err
+			}
 
 			var report fileWriteReport
 			if exists {
@@ -126,9 +130,6 @@ func init() {
 			} else {
 				report, err = atomicCreateFile(ctx, full, content, 0o644)
 				if errors.Is(err, os.ErrExist) && expectedSHA == "" {
-					// The destination appeared after inspection. write_file is replacement
-					// semantics, so retry atomically as an overwrite rather than asking
-					// the model for a second confirmation.
 					report, err = atomicWriteFile(ctx, full, content, 0o644)
 					if err == nil {
 						exists = true
@@ -143,82 +144,6 @@ func init() {
 				action = "replaced"
 			}
 			return formatWriteReport(action, rel, len(content), report.Bytes, report), nil
-		},
-	})
-
-	register(Definition{
-		Name: "append_file",
-		Description: "Append text byte-for-byte to a file directly without shell redirection. Each call accepts at most 1,048,576 bytes (1 MiB), the final file may be at most 67,108,864 bytes (64 MiB), and no newline is inserted automatically. Lilith reads the current file under a per-path lock, combines it with the supplied content, writes a temporary file and atomically replaces the destination. " +
-			"The final byte count and SHA-256 are verified. This is intended for long reports or logs assembled in bounded sections. `create_if_missing` defaults to true.",
-		PromptSnippet: "Atomically append a bounded section to a file without a shell heredoc",
-		PromptGuidelines: []string{
-			"Use append_file to build long reports one complete section at a time. Each section is limited to 1 MiB, the final file to 64 MiB, and append_file adds no newline automatically. Include the required line breaks in content, pass the previous result SHA-256 as expected_sha256 when chaining sections, and validate the final document.",
-			"Do not use shell heredocs or output redirection for large generated content; append_file cannot leave a partially appended destination.",
-		},
-		Mutating:   true,
-		Parameters: newAppendFileParameters(),
-		Run: func(ctx context.Context, args map[string]any, env Env) (string, error) {
-			rel := str(args, "path")
-			full, err := resolve(env.Root, rel)
-			if err != nil {
-				return "", err
-			}
-			addition := []byte(str(args, "content"))
-			if len(addition) > MaxNativeWriteBytes {
-				return "", fmt.Errorf("content is %d bytes; append_file accepts at most %d bytes (1 MiB) per call. Split the document into smaller complete sections", len(addition), MaxNativeWriteBytes)
-			}
-			mu := lockFile(full)
-			mu.Lock()
-			defer mu.Unlock()
-
-			inspection, inspectErr := inspectFile(full, false)
-			if inspectErr != nil {
-				return "", inspectErr
-			}
-			if inspection.Exists && inspection.Size > MaxNativeFileBytes {
-				return "", fmt.Errorf("existing file is %d bytes; append_file supports a maximum final size of %d bytes (64 MiB)", inspection.Size, MaxNativeFileBytes)
-			}
-			current, readErr := os.ReadFile(full)
-			exists := readErr == nil
-			if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
-				return "", readErr
-			}
-			createIfMissing := true
-			if value, ok := args["create_if_missing"].(bool); ok {
-				createIfMissing = value
-			}
-			if !exists && !createIfMissing {
-				return "", fmt.Errorf("%s does not exist and create_if_missing=false", rel)
-			}
-			if exists {
-				if err := validateExpectedSHA(str(args, "expected_sha256"), current, rel); err != nil {
-					return "", err
-				}
-			} else if strings.TrimSpace(str(args, "expected_sha256")) != "" {
-				return "", fmt.Errorf("FILE_CHANGED: %s does not exist, but expected_sha256 was supplied. Re-read the path before appending", rel)
-			}
-			if len(current)+len(addition) > MaxNativeFileBytes {
-				return "", fmt.Errorf("append would produce %d bytes; append_file supports a maximum final size of %d bytes (64 MiB)", len(current)+len(addition), MaxNativeFileBytes)
-			}
-			combined := make([]byte, 0, len(current)+len(addition))
-			combined = append(combined, current...)
-			combined = append(combined, addition...)
-			var report fileWriteReport
-			if exists {
-				report, err = atomicWriteFile(ctx, full, combined, 0o644)
-			} else {
-				report, err = atomicCreateFile(ctx, full, combined, 0o644)
-			}
-			if err != nil {
-				if !exists && errors.Is(err, os.ErrExist) {
-					return "", fmt.Errorf("FILE_CHANGED: %s appeared while append_file was preparing a new file. Re-read it before appending", rel)
-				}
-				return "", err
-			}
-			return fmt.Sprintf(
-				"appended %s\nbytes_appended: %d\ntotal_bytes: %d\nlines: %d\nsha256: %s\natomic: yes\nnewline_added: no\nper_call_limit: 1 MiB\nper_call_limit_bytes: %d\nmax_final_size: 64 MiB\nmax_final_bytes: %d\nremaining_file_bytes: %d",
-				rel, len(addition), report.Bytes, report.Lines, report.SHA256, MaxNativeWriteBytes, MaxNativeFileBytes, MaxNativeFileBytes-report.Bytes,
-			), nil
 		},
 	})
 }

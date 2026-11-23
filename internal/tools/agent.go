@@ -37,14 +37,14 @@ type AgentResult struct {
 
 func init() {
 	register(Definition{
-		Name: "Agent",
+		Name: "subagent",
 		Description: "Delegate work to a specialized isolated subagent, or use subagent_type=\"fork\" to branch the current conversation with its full model-facing context. " +
 			"Named subagents receive only the delegated task and their own prompt/tool policy. Forks inherit conversation history, instructions, model and active tools. " +
-			"Use task_id only to continue a previous child session. Foreground calls return the final result; background calls return a task id immediately and deliver completion later.",
+			"Use session_id only to continue a previous child session. Foreground calls return the final result; background calls return a task id immediately and deliver completion later.",
 		PromptSnippet: "Delegate isolated work to a specialized subagent",
 		PromptGuidelines: []string{
 			"Act as an orchestrator when useful: delegate independent, self-contained investigations or implementation units instead of doing all work in the parent context.",
-			"When two or more delegated tasks are independent, emit multiple Agent calls in the same assistant response so Lilith can execute them concurrently; wait for their results, then synthesize or continue.",
+			"When two or more delegated tasks are independent, emit multiple subagent calls in the same assistant response so Lilith can execute them concurrently; wait for their results, then synthesize or continue.",
 			"A named subagent may delegate further while below the configured nesting depth. Give isolated children enough context to work without the parent conversation.",
 			"Use subagent_type=\"fork\" only when the child genuinely needs the current conversation history. A fork cannot create another fork.",
 		},
@@ -54,7 +54,7 @@ func init() {
 				"description":       map[string]any{"type": "string", "description": "Short 3-5 word description of the delegated task."},
 				"prompt":            map[string]any{"type": "string", "description": "Complete task and all context the isolated subagent needs."},
 				"subagent_type":     map[string]any{"type": "string", "description": "Name from <available_agents>, or fork to inherit the current conversation."},
-				"task_id":           map[string]any{"type": "string", "description": "Optional prior task id to resume instead of creating a fresh child session."},
+				"session_id":        map[string]any{"type": "string", "description": "Optional prior session/task id to resume instead of creating a fresh child session."},
 				"model":             map[string]any{"type": "string", "description": "Optional per-invocation model override. Use default/inherit for the model selected in /models, one configured model, or a comma-separated preference list."},
 				"run_in_background": map[string]any{"type": "boolean", "description": "Run concurrently and return a task id immediately instead of blocking for the final result."},
 				"isolation":         map[string]any{"type": "string", "enum": []string{"worktree"}, "description": "Optional git worktree isolation for this invocation."},
@@ -67,7 +67,7 @@ func init() {
 			prompt := strings.TrimSpace(str(args, "prompt"))
 			description := strings.TrimSpace(str(args, "description"))
 			if name == "" || prompt == "" || description == "" {
-				return "", fmt.Errorf("Agent requires description, prompt and subagent_type")
+				return "", fmt.Errorf("subagent requires description, prompt and subagent_type")
 			}
 			fork := strings.EqualFold(name, "fork")
 			if fork && strings.TrimSpace(os.Getenv("CLAUDE_CODE_FORK_SUBAGENT")) == "0" {
@@ -91,7 +91,7 @@ func init() {
 			}
 			result, err := env.RunAgent(ctx, AgentRequest{
 				Agent: *a, Prompt: prompt, Description: description,
-				TaskID: strings.TrimSpace(str(args, "task_id")), Model: strings.TrimSpace(str(args, "model")), Background: background,
+				TaskID: strings.TrimSpace(str(args, "session_id")), Model: strings.TrimSpace(str(args, "model")), Background: background,
 				Fork: fork, Isolation: strings.TrimSpace(str(args, "isolation")),
 			})
 			if err != nil {

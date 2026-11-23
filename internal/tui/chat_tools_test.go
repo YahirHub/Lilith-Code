@@ -153,7 +153,7 @@ func TestSwitchCreateToolToEditorsAfterFileExists(t *testing.T) {
 	if strings.Contains(joined, "create_file") {
 		t.Fatalf("create_file must be removed after FILE_EXISTS: %v", m.activeTools)
 	}
-	for _, want := range []string{"read_files", "str_replace", "apply_diff"} {
+	for _, want := range []string{"read", "edit", "patch"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("missing %s after FILE_EXISTS recovery: %v", want, m.activeTools)
 		}
@@ -161,24 +161,24 @@ func TestSwitchCreateToolToEditorsAfterFileExists(t *testing.T) {
 }
 
 func TestSystemPromptKeepsStableToolGuidanceAcrossLazyToolSets(t *testing.T) {
-	one := systemPrompt([]string{"str_replace"}, "", "", "", "")
-	two := systemPrompt([]string{"str_replace", "run_terminal_command", "create_file"}, "", "", "", "")
+	one := systemPrompt([]string{"edit"}, "", "", "", "")
+	two := systemPrompt([]string{"edit", "shell", "write"}, "", "", "", "")
 	if one != two {
 		t.Fatalf("lazy tool materialization must not rewrite the reusable system prefix:\n--- one ---\n%s\n--- two ---\n%s", one, two)
 	}
 	for _, want := range []string{
 		"validate against the current on-disk file",
-		"always send path plus both old and new",
-		"old must never be empty",
-		"Use write_file for complete generated documents",
-		"Use append_file for long reports",
-		"FILE_EXISTS, USE_CREATE_FILE and WRITE_BLOCKED",
+		"path, oldString, newString",
+		"oldString must be the exact current text and non-empty",
+		"Use write for complete generated documents",
+		"creates parent directories as needed",
+		"policy redirects in tool results",
 	} {
 		if !strings.Contains(one, want) {
 			t.Fatalf("stable tool guidance missing %q:\n%s", want, one)
 		}
 	}
-	if strings.Contains(one, "str_replace: Make precise replacements") {
+	if strings.Contains(one, "edit: Replace an exact text block") {
 		t.Fatalf("active-only promptSnippet should not enter the cacheable system prefix:\n%s", one)
 	}
 }

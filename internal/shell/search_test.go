@@ -9,7 +9,7 @@ import (
 func TestRepositorySearchGuardRejectsRecursiveGrepWithoutTarget(t *testing.T) {
 	command := `grep -rn "func.*ManageConnection\|EventChan"`
 	err := validateRepositorySearch(command)
-	if err == nil || !strings.Contains(err.Error(), "explicit path") || !strings.Contains(err.Error(), "code_search") {
+	if err == nil || !strings.Contains(err.Error(), "explicit path") || !strings.Contains(err.Error(), "grep tool") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }

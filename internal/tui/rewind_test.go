@@ -158,10 +158,10 @@ func TestForkRejectsEmptyConversation(t *testing.T) {
 func TestRewindToolMutationPolicy(t *testing.T) {
 	ctx := &AppContext{ConfigDir: t.TempDir(), Styles: NewStyles(DefaultTheme())}
 	model := NewChat(ctx)
-	if !model.rewindToolMayMutate("create_file") || !model.rewindToolMayMutate("run_terminal_command") || !model.rewindToolMayMutate("Agent") {
+	if !model.rewindToolMayMutate("write") || !model.rewindToolMayMutate("shell") || !model.rewindToolMayMutate("subagent") {
 		t.Fatal("mutating built-in tools must trigger a workspace checkpoint")
 	}
-	if model.rewindToolMayMutate("read_files") || model.rewindToolMayMutate("search_files") {
+	if model.rewindToolMayMutate("read") || model.rewindToolMayMutate("search_files") {
 		t.Fatal("read-only built-in tools must not scan the workspace")
 	}
 }

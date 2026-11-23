@@ -14,7 +14,7 @@ func TestAgentToolAcceptsConversationForkWithoutCatalogEntry(t *testing.T) {
 		captured = req
 		return AgentResult{TaskID: "task-1", AgentName: req.Agent.Name, Text: "done", Background: req.Background}, nil
 	}}
-	out, err := Execute(context.Background(), "Agent", map[string]any{
+	out, err := Execute(context.Background(), "subagent", map[string]any{
 		"description":       "inspect alternative",
 		"prompt":            "inspect the alternative",
 		"subagent_type":     "fork",
@@ -38,7 +38,7 @@ func TestAgentToolRespectsForkDisableEnvironment(t *testing.T) {
 		t.Fatal("disabled fork should not reach runtime")
 		return AgentResult{}, nil
 	}}
-	_, err := Execute(context.Background(), "Agent", map[string]any{
+	_, err := Execute(context.Background(), "subagent", map[string]any{
 		"description":   "inspect alternative",
 		"prompt":        "inspect",
 		"subagent_type": "fork",
@@ -59,7 +59,7 @@ func TestAgentToolDelegatesAndAliasesTask(t *testing.T) {
 		},
 	}
 	args := map[string]any{"description": "review code", "prompt": "check this", "subagent_type": "reviewer"}
-	out, err := Execute(context.Background(), "Task", args, env)
+	out, err := Execute(context.Background(), "subagent", args, env)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func TestAgentToolDelegatesAndAliasesTask(t *testing.T) {
 }
 
 func TestAgentUnavailableWithoutRuntime(t *testing.T) {
-	if _, err := Execute(context.Background(), "Agent", map[string]any{"description": "x", "prompt": "x", "subagent_type": "x"}, Env{}); err == nil {
+	if _, err := Execute(context.Background(), "subagent", map[string]any{"description": "x", "prompt": "x", "subagent_type": "x"}, Env{}); err == nil {
 		t.Fatal("expected unavailable")
 	}
 }

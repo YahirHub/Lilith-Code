@@ -16,7 +16,7 @@ func PromptBlock(state State) string {
 	b.WriteString("3. Design: choose one recommended approach, trace the concrete files/components affected, preserve existing conventions, and identify compatibility/risk points.\n")
 	b.WriteString("4. Verify the plan: re-read critical code paths and include exact validation/tests that should be run during implementation.\n")
 	b.WriteString("5. Finish: call plan_exit ALONE as the final action with the complete plan. The plan must include ordered changes, critical files/components, validation and important risks. Do not implement after plan_exit.\n\n")
-	b.WriteString("Only read-only tools are exposed in Plan mode. run_terminal_command is restricted to a small read-only inspection allowlist. todo_write is intentionally unavailable because it tracks execution, not planning.\n")
+	b.WriteString("Only read-only tools are exposed in Plan mode. shell is restricted to a small read-only inspection allowlist. todowrite is intentionally unavailable because it tracks execution, not planning.\n")
 	if strings.TrimSpace(state.LatestPlan) != "" {
 		b.WriteString("\nA previous plan exists and may be revised. Keep useful decisions unless the user's new instruction changes them:\n<previous_plan>\n")
 		b.WriteString(state.LatestPlan)

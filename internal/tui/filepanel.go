@@ -54,17 +54,17 @@ const previewLines = 12
 
 // IsFileTool indica si una herramienta se representa como ventana de archivo.
 func isContentFileTool(name string) bool {
-	return name == "create_file" || name == "write_file" || name == "append_file" || name == "write"
+	return name == "write" || name == "create_file" || name == "write_file" || name == "append_file"
 }
 
 // isCreateFileTool is kept as the internal panel predicate used throughout the
 // TUI; it means a tool whose streamed `content` is rendered as added lines.
 func isCreateFileTool(name string) bool { return isContentFileTool(name) }
 
-func isCreateOnlyFileTool(name string) bool { return name == "create_file" }
+func isCreateOnlyFileTool(name string) bool { return name == "create_file" } // legacy sessions only; no current tool is create-only
 
 func IsFileTool(name string) bool {
-	return isContentFileTool(name) || name == "str_replace"
+	return isContentFileTool(name) || name == "edit" || name == "str_replace"
 }
 
 // Update refresca el panel con los argumentos (posiblemente incompletos) que
@@ -74,11 +74,11 @@ func (p *FilePanel) Update(rawArgs string) {
 		p.Path = v
 	}
 	switch p.Tool {
-	case "create_file", "write_file", "append_file", "write":
+	case "write", "create_file", "write_file", "append_file":
 		if v, ok := partialJSONString(rawArgs, "content"); ok {
 			p.Content = v
 		}
-	case "str_replace":
+	case "edit", "str_replace":
 		// Mientras los argumentos siguen llegando mantenemos el preview del
 		// par simple. Modelos entrenados con Claude/Pi pueden conservar nombres
 		// como old_string/new_string aunque invoquen la tool nativa de Lilith.

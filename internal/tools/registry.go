@@ -1,7 +1,11 @@
-// Package tools implements the tool-call surface of Lilith: a small registry
-// of file, search, shell and web tools plus the lazy selection logic that
-// keeps prompt token usage minimal (only the tools a prompt actually needs
-// are sent to the model; the rest are discoverable through `tool_search`).
+// Package tools implements the tool-call surface of Lilith. The generic
+// tool set mirrors OpenCode's canonical tools (shell, read, edit, write,
+// patch, glob, grep, webfetch, websearch, question, todowrite, skill,
+// subagent) alongside Lilith's own tools (ssh_remote, gitzip, browser,
+// code_intel_*, goal_*, knowledge_*, memory_* and the MCP runtime). The full
+// set is always visible to the model — there is no lazy schema selection —
+// and every call passes through tool-input repair (repair.go) before it is
+// validated or executed.
 package tools
 
 import (
@@ -204,23 +208,6 @@ func Execute(ctx context.Context, name string, args map[string]any, env Env) (ou
 	if args == nil {
 		args = map[string]any{}
 	}
-	// Compatibility guard, intentionally NOT registered as a schema. Models
-	// trained on other coding agents occasionally hallucinate the ambiguous legacy
-	// name `write`. Lilith exposes explicit write_file/append_file tools, so only
-	// the unsupported alias is intercepted.
-	if name == "write" {
-		if env.AgentMode == planstate.Plan {
-			return "", fmt.Errorf("Plan mode is read-only: tool %s is blocked until you switch back to Build with Tab", name)
-		}
-		return InterceptLegacyWrite(env.Root, name, str(args, "path"))
-	}
-	// Compatibility aliases for models trained on Claude/Codebuff/Pi naming.
-	switch name {
-	case "TodoWrite", "todowrite", "write_todos", "todo":
-		name = "todo_write"
-	case "Task", "task", "agent":
-		name = "Agent"
-	}
 	d, ok := registry[name]
 	if !ok {
 		if env.DynamicTool != nil && strings.HasPrefix(name, "mcp__") {
@@ -248,6 +235,14 @@ func Execute(ctx context.Context, name string, args map[string]any, env Env) (ou
 	if !availableInEnv(name, d, env) {
 		return "", fmt.Errorf("tool unavailable: %s", name)
 	}
+	// Tool-input repair runs for every call before hooks, policy validation
+	// and execution; a required parameter that is still missing or empty
+	// afterwards yields a corrective error the model can act on, not a bare
+	// engine failure.
+	args = RepairToolArgs(d, args)
+	if missing := MissingRequired(d, args); len(missing) > 0 {
+		return "", CorrectiveArgError(d, missing)
+	}
 	if env.BeforeTool != nil {
 		updated, err := env.BeforeTool(ctx, name, args)
 		if err != nil {
@@ -274,105 +269,28 @@ func Execute(ctx context.Context, name string, args map[string]any, env Env) (ou
 }
 
 // -----------------------------------------------------------------------------
-// Lazy selection (portado de original/packages/agent-runtime/src/tools/lazy-tool-selection.ts)
+// Tool selection: the full registered set is always visible (OpenCode-style).
+// There is no lazy schema selection and no tool_search meta-tool; per-tool
+// availability (Available hooks, ToolVisible policy) still filters what a
+// given runtime may call.
 // -----------------------------------------------------------------------------
-
-// alwaysOn is the microscopic unconditional surface: the model can always
-// discover the rest with tool_search, so we never pay for unused schemas.
-var alwaysOn = []string{"tool_search", "todo_write", "plan_question", "plan_exit", "Agent"}
 
 var directChatPattern = regexp.MustCompile(`(?i)^\s*(hola|hello|hi|hey|buenas( (dias|días|tardes|noches))?|gracias|thanks|thank you|ok(ay)?|vale|entendido|perfecto|listo|adios|adiós|bye)[!.?…\s]*$`)
 
-var (
-	projectScopePattern  = regexp.MustCompile(`(?i)\b(project|proyecto|repo|repositor(y|io)|codebase|c(o|ó)digo|file|archivo|files|archivos|src|carpeta|directorio|package\.json|go\.mod|cargo\.toml|pyproject\.toml)\b`)
-	filePathPattern      = regexp.MustCompile(`(?i)[\w.-]+\.(ts|tsx|js|jsx|mjs|cjs|go|rs|py|java|kt|php|json|ya?ml|toml|md|css|scss|html|vue|svelte|txt|sh)\b`)
-	imagePathPattern     = regexp.MustCompile(`(?i)([\w .()\-]+\.(png|jpe?g|gif|bmp|tiff?|webp)\b|\b(imagen|image|captura|screenshot|ocr|mockup|maqueta|interfaz|ui)\b)`)
-	createFilePattern    = regexp.MustCompile(`(?i)\b(crea|crear|create|genera|generar|generate)\b\s+(?:(un|una|a|the)\s+)?(?:(nuevo|nueva|new)\s+)?(archivo|file|fichero)\b`)
-	newFilePattern       = regexp.MustCompile(`(?i)(\b(nuevo|nueva|new)\s+(archivo|file|fichero)\b|\b(agrega|añade|add)\b.{0,24}\b(archivo|file|fichero)\b)`)
-	writePattern         = regexp.MustCompile(`(?i)\b(escribe|write|crea|crear|create|genera|generar|generate|implementa|implement|agrega|añade|add|modifica|modify|edita|edit|corrige|fix|refactoriza|refactor|renombra|rename|elimina|borra|delete|remove|guarda|save|haz|hazme|dame)\b`)
-	fullFileWritePattern = regexp.MustCompile(`(?i)\b(reporte|report|documento|document|markdown|readme|archivo completo|full file|reescribe|rewrite|regenera|regenerate|sobrescribe|overwrite)\b`)
-	appendFilePattern    = regexp.MustCompile(`(?i)\b(append|anexa|anexar|concatena|concatenar|por secciones|section by section|reporte|report)\b`)
-	createSearchPattern  = regexp.MustCompile(`(?i)\b(create|new|crear|nuevo|nueva|generar|genera|add new|agrega nuevo|añade nuevo)\b`)
-	searchPattern        = regexp.MustCompile(`(?i)\b(busca|search|encuentra|find|grep|ripgrep|rg|d(o|ó)nde|where|localiza|usages|referencias)\b`)
-	symbolPattern        = regexp.MustCompile(`(?i)\b(s(i|í)mbolo|symbol|funci(o|ó)n|function|m(e|é)todo|method|clase|class|struct|interface|definition|definici(o|ó)n|callers?|llamadas?)\b`)
-	semanticPattern      = regexp.MustCompile(`(?i)\b(lsp|language server|semantic|sem(a|á)ntic|tipos?|types?|diagn(o|ó)stic|hover|go to definition|referencias exactas)\b`)
-	validationPattern    = regexp.MustCompile(`(?i)\b(valida|validate|lint|formatter|format|typecheck|compila|compile|build|tests?|pruebas?|go vet|cargo check)\b`)
-	scipPattern          = regexp.MustCompile(`(?i)\b(scip|semantic index|indice sem(a|á)ntico|índice sem(a|á)ntico)\b`)
-	shellPattern         = regexp.MustCompile(`(?i)\b(ejecuta|execute|run|comando|command|terminal|bash|shell|portable|embebid[ao]|posix|sin bash|without bash|compila|compile|build|test|prueba|git|github|gh|docker|compose|npm|go run|instala|install)\b`)
-	urlPattern           = regexp.MustCompile(`(?i)(https?://|\b(url|web|p(a|á)gina|docs? online|documentaci(o|ó)n online)\b)`)
-	webSearchPattern     = regexp.MustCompile(`(?i)\b(internet|web|online|actualizado|actualizada|reciente|latest|current|news|noticias|hoy|today)\b|última\s+versión|ultima\s+version|latest\s+version`)
-	sshPattern           = regexp.MustCompile(`(?i)\b(ssh|sftp|servidor remoto|servidores remotos|remote server|remote host|b[oó]veda|vault|contrase[nñ]a ssh|clave privada|private key|deploy remoto|despliegue remoto)\b`)
-	archivePattern       = regexp.MustCompile(`(?i)\b(gitzip|zip|tar(?:\.gz)?|archivo comprimido|comprimir|empaquetar|archive|package|subir proyecto|upload project)\b`)
-	browserPattern       = regexp.MustCompile(`(?i)\b(chromedp|chrome|chromium|navegador|browser|devtools|dom|consola (?:del )?navegador|network (?:del )?navegador|p[aá]gina web|iniciar sesi[oó]n|login web|screenshot web|captura web|frontend visual|audita(?:r)? frontend|revisa(?:r)? (?:todas )?las p[aá]ginas|errores? de consola|rutas web)\b`)
-)
-
-var promptHints = []struct {
-	pattern *regexp.Regexp
-	tools   []string
-}{
-	{projectScopePattern, []string{"code_intel_status", "code_graph", "code_context", "list_directory", "glob", "read_files"}},
-	{filePathPattern, []string{"code_context", "read_files", "str_replace", "apply_diff"}},
-	{imagePathPattern, []string{"extract_image_text", "read_files"}},
-	{writePattern, []string{"code_context", "code_validate", "str_replace", "apply_diff", "read_files"}},
-	{fullFileWritePattern, []string{"write_file"}},
-	{appendFilePattern, []string{"append_file"}},
-	{searchPattern, []string{"code_symbols", "code_references", "code_graph", "code_context", "code_search", "glob", "read_files"}},
-	{symbolPattern, []string{"code_symbols", "code_references", "code_graph", "code_context"}},
-	{semanticPattern, []string{"code_semantic", "code_symbols", "code_references"}},
-	{validationPattern, []string{"code_validate"}},
-	{scipPattern, []string{"code_scip_search"}},
-	{shellPattern, []string{"run_terminal_command"}},
-	{urlPattern, []string{"read_url"}},
-	{webSearchPattern, []string{"web_search"}},
-	{sshPattern, []string{"ssh_remote"}},
-	{archivePattern, []string{"gitzip"}},
-	{browserPattern, []string{"browser"}},
-}
-
-// IsDirectChat reports a pure greeting/acknowledgement: no schemas at all.
+// IsDirectChat reports a pure greeting/acknowledgement.
 func IsDirectChat(prompt string) bool {
 	return directChatPattern.MatchString(prompt)
 }
 
-// Select returns the initial active tool names for a prompt.
+// Select returns the active tool names for a prompt: the complete registered
+// set, always. The prompt argument is kept for signature compatibility with
+// the previous lazy selector.
 func Select(prompt string) []string {
-	p := strings.TrimSpace(prompt)
-	if p == "" || IsDirectChat(p) {
-		return nil
-	}
-	active := map[string]bool{}
-	for _, n := range alwaysOn {
-		active[n] = true
-	}
-	for _, h := range promptHints {
-		if !h.pattern.MatchString(p) {
-			continue
-		}
-		for _, t := range h.tools {
-			if _, ok := registry[t]; ok {
-				active[t] = true
-			}
-		}
-	}
-	// create_file remains narrower than the generic write/edit surface because it
-	// is creation-only. write_file is safe to expose broadly and intentionally
-	// replaces an existing destination atomically.
-	// If a broader implementation later needs a new file, tool_search can load it.
-	if createFilePattern.MatchString(p) || newFilePattern.MatchString(p) {
-		if _, ok := registry["create_file"]; ok {
-			active["create_file"] = true
-		}
-	}
-	out := make([]string, 0, len(active))
-	for n := range active {
-		out = append(out, n)
-	}
-	sort.Strings(out)
-	return out
+	return Names()
 }
 
-// SelectAvailable applies the regular lazy selection and removes tools whose
-// runtime prerequisites are not satisfied. This is the path used by the chat.
+// SelectAvailable returns the full set minus tools whose runtime
+// prerequisites are not satisfied. This is the path used by the chat.
 func SelectAvailable(prompt string, env Env) []string {
 	names := Select(prompt)
 	out := make([]string, 0, len(names))
@@ -400,117 +318,10 @@ func FilterAvailable(names []string, env Env) []string {
 	return out
 }
 
-// WithSkillTools keeps the small skill-navigation surface available whenever
-// model-visible skills exist. Pi can rely on its generic read tool being always
-// present; Lilith uses dedicated skill tools, so hiding them behind tool_search
-// makes automatic skill activation needlessly easy for models to skip.
+// WithSkillTools is kept for call-site compatibility: the `skill` tool is
+// part of the always-visible set, so no bootstrap additions are needed.
 func WithSkillTools(names []string, hasSkills bool) []string {
-	if !hasSkills {
-		return names
-	}
-	active := make(map[string]bool, len(names)+3)
-	for _, name := range names {
-		if _, ok := registry[name]; ok {
-			active[name] = true
-		}
-	}
-	for _, name := range []string{"skill_read", "skill_search", "skill_files"} {
-		if _, ok := registry[name]; ok {
-			active[name] = true
-		}
-	}
-	out := make([]string, 0, len(active))
-	for name := range active {
-		out = append(out, name)
-	}
-	sort.Strings(out)
-	return out
-}
-
-// -----------------------------------------------------------------------------
-// tool_search: la meta-herramienta que materializa el resto bajo demanda.
-// -----------------------------------------------------------------------------
-
-func init() {
-	register(Definition{
-		Name: "tool_search",
-		Description: "Search available tools by keyword and enable them for the next calls. " +
-			"Use this when you need to read, write, append or search project files (including search without ripgrep), inspect/search skills, consult local Knowledge references, run native or portable-shell commands (including Git/GitHub CLI and Docker when installed), control a browser, or fetch a URL " +
-			"and that tool is not loaded yet.",
-		PromptSnippet: "Discover and enable additional tools on demand",
-		Parameters: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"query": map[string]any{
-					"type":        "string",
-					"description": "Keywords, e.g. \"write file\", \"append report\", \"search code\", \"portable shell\" or \"run command\".",
-				},
-			},
-			"required": []string{"query"},
-		},
-		Run: func(_ context.Context, args map[string]any, env Env) (string, error) {
-			query := strings.ToLower(str(args, "query"))
-			var matches []string
-			var b strings.Builder
-			allowCreate := createSearchPattern.MatchString(query)
-			skillQuery := strings.Contains(query, "skill")
-			for _, n := range order {
-				if n == "tool_search" {
-					continue
-				}
-				// Generic queries such as "write file" or "edit css" must not
-				// materialize create_file. Models strongly associate full-file write
-				// tools with overwriting; require explicit creation intent instead.
-				if n == "create_file" && !allowCreate {
-					continue
-				}
-				d := registry[n]
-				if !availableInEnv(n, d, env) {
-					continue
-				}
-				hay := strings.ToLower(d.Name + " " + d.Description)
-				if skillQuery && !strings.Contains(hay, "skill") {
-					continue
-				}
-				if query != "" && !containsAnyWord(hay, query) {
-					continue
-				}
-				matches = append(matches, n)
-				fmt.Fprintf(&b, "- %s: %s\n", d.Name, d.Description)
-			}
-			if len(matches) == 0 {
-				// Sin coincidencias devolvemos el catálogo seguro. create_file sólo se
-				// materializa cuando la propia búsqueda expresa intención de crear.
-				for _, n := range order {
-					if n == "tool_search" || (n == "create_file" && !allowCreate) {
-						continue
-					}
-					d := registry[n]
-					if !availableInEnv(n, d, env) {
-						continue
-					}
-					matches = append(matches, n)
-					fmt.Fprintf(&b, "- %s: %s\n", n, registry[n].Description)
-				}
-			}
-			if env.Materialize != nil {
-				env.Materialize(matches)
-			}
-			return "tools enabled for the next calls:\n" + b.String(), nil
-		},
-	})
-}
-
-func containsAnyWord(haystack, query string) bool {
-	for _, w := range strings.Fields(query) {
-		if len(w) < 3 {
-			continue
-		}
-		if strings.Contains(haystack, w) {
-			return true
-		}
-	}
-	return false
+	return names
 }
 
 func str(args map[string]any, key string) string {

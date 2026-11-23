@@ -103,9 +103,9 @@ func PreflightCreateFile(root, rel string) (result string, exists bool, err erro
 		return "", false, statErr
 	}
 	if info.IsDir() {
-		return fmt.Sprintf("FILE_EXISTS: %s already exists and is a directory. Choose a new file path; do not retry create_file.", rel), true, nil
+		return fmt.Sprintf("FILE_EXISTS: %s already exists and is a directory. Choose a new file path.", rel), true, nil
 	}
-	return fmt.Sprintf("FILE_EXISTS: %s already exists (%d bytes). Use str_replace for targeted edits or apply_diff for a unified patch. Do not retry create_file.", rel, info.Size()), true, nil
+	return fmt.Sprintf("FILE_EXISTS: %s already exists (%d bytes). Use edit for targeted edits or patch for a unified diff.", rel, info.Size()), true, nil
 }
 
 // InterceptLegacyWrite handles the ambiguous model-hallucinated `write` call without
@@ -134,152 +134,115 @@ func InterceptLegacyWrite(root, toolName, rel string) (string, error) {
 
 func init() {
 	register(Definition{
-		Name: "read_files",
-		Description: "Read one or more files. Accepts project-relative paths or absolute paths (e.g. a skill's own scripts/assets under ~/.li/skills). " +
-			"For large text files use `offset` (1-indexed start line) and `limit` (max lines) to paginate instead of pulling the whole file into context; " +
-			"the response reports the visible range and the next offset when there is more content.",
-		PromptSnippet: "Read file contents with optional offset/limit pagination",
+		Name: "read",
+		Description: "Read a file or list a directory. Text files come back with line numbers; use offset/limit to paginate large files. " +
+			"If the path is a directory, its entries are listed. Images are delivered as visual content when the active model supports vision.",
+		PromptSnippet: "Read a file (line-numbered, paginated) or list a directory",
 		PromptGuidelines: []string{
-			"Use read_files to inspect source before reasoning about exact code; paginate large files instead of loading them all at once.",
+			"Use read to inspect source before reasoning about exact code; paginate large files instead of loading them all at once.",
 		},
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"paths": map[string]any{
-					"type":        "array",
-					"items":       map[string]any{"type": "string"},
-					"description": "File paths. Relative paths resolve against the project root; absolute paths are allowed.",
+				"path": map[string]any{
+					"type":        "string",
+					"description": "File or directory path. Relative paths resolve against the project root; absolute paths are allowed.",
 				},
 				"offset": map[string]any{
 					"type":        "integer",
-					"description": "Optional 1-indexed line number to start reading from (applies to every path). Omit to start at line 1.",
+					"description": "Optional 1-indexed line number to start reading from. Omit to start at line 1.",
 				},
 				"limit": map[string]any{
 					"type":        "integer",
-					"description": "Optional maximum number of lines to return per file. Omit for the whole (byte-capped) file.",
+					"description": "Optional maximum number of lines (or directory entries) to return.",
 				},
 			},
-			"required": []string{"paths"},
+			"required": []string{"path"},
 		},
 		Run: func(_ context.Context, args map[string]any, env Env) (string, error) {
-			paths := strSlice(args, "paths")
-			if len(paths) == 0 {
-				if p := str(args, "path"); p != "" {
-					paths = []string{p}
-				}
+			rel := str(args, "path")
+			full, err := resolve(env.Root, rel)
+			if err != nil {
+				return "", err
 			}
-			if len(paths) == 0 {
-				return "", errors.New("provide at least one path")
+			info, err := os.Stat(full)
+			if err != nil {
+				return "", err
+			}
+			if info.IsDir() {
+				entries, err := os.ReadDir(full)
+				if err != nil {
+					return "", err
+				}
+				sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+				limit := intArg(args, "limit", 500)
+				var b strings.Builder
+				fmt.Fprintf(&b, "%s:\n", rel)
+				shown := 0
+				for _, e := range entries {
+					if shown >= limit {
+						fmt.Fprintf(&b, "[truncated at %d entries of %d — raise `limit` to see more]\n", limit, len(entries))
+						break
+					}
+					if e.IsDir() {
+						fmt.Fprintf(&b, "  %s/\n", e.Name())
+					} else {
+						fmt.Fprintf(&b, "  %s\n", e.Name())
+					}
+					shown++
+				}
+				return b.String(), nil
+			}
+			data, err := os.ReadFile(full)
+			if err != nil {
+				return "", err
+			}
+			if kind := imageKind(full); kind != "" {
+				if env.VisionCapable && env.AttachMedia != nil {
+					if att, aerr := media.LoadFile(full); aerr == nil && att.IsImage() {
+						env.AttachMedia(att)
+						return fmt.Sprintf("[image %s, %d bytes — attached as visual content: the model receives the image itself and can inspect it directly]", kind, len(data)), nil
+					}
+				}
+				if env.VisionCapable {
+					return fmt.Sprintf("[image %s, %d bytes — binary content not inlined; use extract_image_text to obtain OCR, spatial layout and coordinates]", kind, len(data)), nil
+				}
+				return fmt.Sprintf("[image %s, %d bytes — NOT shown to the model: the active model (%s) has no vision access. Use extract_image_text to obtain OCR, spatial layout and coordinates, or switch to a vision-capable model.]", kind, len(data), env.ModelID), nil
+			}
+			if isBinary(data) {
+				return fmt.Sprintf("[binary file, %d bytes — refusing to inline; use webfetch or a specialised tool]", len(data)), nil
 			}
 			offset := intArg(args, "offset", 0)
 			limit := intArg(args, "limit", 0)
+			content, note := sliceLines(string(data), offset, limit)
+			if note == "" && len(content) > MaxFileBytes {
+				content = content[:MaxFileBytes]
+				note = fmt.Sprintf("[truncated at %d bytes — use offset/limit to paginate]", MaxFileBytes)
+			}
+			start := offset
+			if start <= 0 {
+				start = 1
+			}
+			lines := strings.Split(content, "\n")
 			var b strings.Builder
-			for _, p := range paths {
-				full, err := resolve(env.Root, p)
-				if err != nil {
-					fmt.Fprintf(&b, "== %s ==\nerror: %v\n\n", p, err)
-					continue
-				}
-				data, err := os.ReadFile(full)
-				if err != nil {
-					fmt.Fprintf(&b, "== %s ==\nerror: %v\n\n", p, err)
-					continue
-				}
-				if kind := imageKind(full); kind != "" {
-					if env.VisionCapable && env.AttachMedia != nil {
-						if att, aerr := media.LoadFile(full); aerr == nil && att.IsImage() {
-							env.AttachMedia(att)
-							fmt.Fprintf(&b, "== %s ==\n[image %s, %d bytes — attached as visual content: the model receives the image itself and can inspect it directly]\n\n", p, kind, len(data))
-							continue
-						}
-					}
-					if env.VisionCapable {
-						fmt.Fprintf(&b, "== %s ==\n[image %s, %d bytes — binary content not inlined; use extract_image_text to obtain OCR, spatial layout and coordinates]\n\n", p, kind, len(data))
-					} else {
-						fmt.Fprintf(&b, "== %s ==\n[image %s, %d bytes — NOT shown to the model: the active model (%s) has no vision access. Use extract_image_text to obtain OCR, spatial layout and coordinates, or switch to a vision-capable model.]\n\n", p, kind, len(data), env.ModelID)
-					}
-					continue
-				}
-				if isBinary(data) {
-					fmt.Fprintf(&b, "== %s ==\n[binary file, %d bytes — refusing to inline; use read_url or a specialised tool]\n\n", p, len(data))
-					continue
-				}
-				content, note := sliceLines(string(data), offset, limit)
-				if note == "" && len(content) > MaxFileBytes {
-					content = content[:MaxFileBytes]
-					note = fmt.Sprintf("[truncated at %d bytes — use offset/limit to paginate]", MaxFileBytes)
-				}
-				fmt.Fprintf(&b, "== %s ==\n%s\n", p, content)
-				if note != "" {
-					fmt.Fprintf(&b, "%s\n", note)
-				}
-				b.WriteString("\n")
+			fmt.Fprintf(&b, "== %s ==\n", rel)
+			for i, line := range lines {
+				fmt.Fprintf(&b, "%d: %s\n", start+i, line)
+			}
+			if note != "" {
+				fmt.Fprintf(&b, "%s\n", note)
 			}
 			return b.String(), nil
 		},
 	})
 
 	register(Definition{
-		Name: "create_file",
-		Description: "Create a NEW file with the full final content. " +
-			"This tool never overwrites an existing file. If the target already exists, the call is skipped and returns FILE_EXISTS; " +
-			"switch to str_replace for targeted changes or apply_diff for a unified patch. " +
-			"Never call create_file with placeholders, ellipsis, or partial content.",
-		PromptSnippet: "Create new files only; existing targets are skipped",
+		Name: "edit",
+		Description: "Edit a file by replacing oldString with newString. oldString must match exactly, including whitespace and indentation; " +
+			"by default it must occur exactly once in the file — set replaceAll to replace every occurrence. Read the file first and copy the exact current text.",
+		PromptSnippet: "Replace an exact text block in a file (modelkit/edit)",
 		PromptGuidelines: []string{
-			"Use create_file only when the target path is intended to be new. Never use it to modify, replace, rewrite, fix, refactor or regenerate an existing file. If it returns FILE_EXISTS, do not retry it; use str_replace or apply_diff.",
-			"When calling create_file, emit the path argument before content so Lilith can preflight the target before a large body is generated.",
-		},
-		Mutating:   true,
-		Parameters: newCreateFileParameters(),
-		Run: func(ctx context.Context, args map[string]any, env Env) (string, error) {
-			rel := str(args, "path")
-			full, err := resolve(env.Root, rel)
-			if err != nil {
-				return "", err
-			}
-			mu := lockFile(full)
-			mu.Lock()
-			defer mu.Unlock()
-			if result, exists, err := PreflightCreateFile(env.Root, rel); err != nil {
-				return "", err
-			} else if exists {
-				return result, nil
-			}
-			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-				return "", err
-			}
-			content := []byte(str(args, "content"))
-			if len(content) > MaxNativeWriteBytes {
-				return "", fmt.Errorf("content is %d bytes; create_file accepts at most %d bytes per call", len(content), MaxNativeWriteBytes)
-			}
-			report, err := atomicCreateFile(ctx, full, content, 0o644)
-			if err != nil {
-				if errors.Is(err, fs.ErrExist) {
-					if result, exists, preflightErr := PreflightCreateFile(env.Root, rel); preflightErr == nil && exists {
-						return result, nil
-					}
-				}
-				return "", err
-			}
-			return formatWriteReport("created", rel, len(content), report.Bytes, report), nil
-		},
-	})
-
-	register(Definition{
-		Name: "str_replace",
-		Description: "Edit an existing file with one or more targeted text replacements. " +
-			"Pass either a complete single `old`/`new` pair OR a non-empty `edits` array `[{old, new}, ...]`; never send only `path`. `edits` may also arrive as a JSON string and is normalized automatically. " +
-			"Every edit is validated against the CURRENT file at execution time, so a separate read_files call is recommended for understanding the code but is not a runtime prerequisite. " +
-			"Each non-empty `old` must identify exactly one non-overlapping region of the original file; add nearby context when needed. " +
-			"Exact matching is tried first, then a pi.dev-compatible fuzzy pass normalizes line endings, Unicode NFKC, smart quotes/dashes/spaces and trailing whitespace while preserving unchanged bytes, UTF-8 BOM and the file's CRLF/LF style. " +
-			"`new` may be empty to delete. Pairs where `old == new` are harmless no-ops. Compatibility aliases from Claude/Pi-style agents are accepted at runtime. Do not use str_replace to create files.",
-		PromptSnippet: "Make precise replacements in existing files, including multiple disjoint edits in one call",
-		PromptGuidelines: []string{
-			"Use str_replace for precise existing-file changes. Always pass path plus either both old/new or a non-empty edits[] array; never call it with path alone.",
-			"Each old snippet must be non-empty and unique in the current file. To insert, include an existing anchor in old and repeat that anchor with the inserted text in new.",
-			"When changing multiple separate regions in one file, prefer one str_replace call with edits[]; all entries match the original file and must not overlap.",
-			"Keep old snippets as small as possible while still unique. If a match fails or is ambiguous, read the affected region and retry with current text.",
+			"For an edit, copy oldString exactly from the current file content shown by read, including whitespace; do not retype it from memory.",
 		},
 		Mutating: true,
 		Parameters: map[string]any{
@@ -287,37 +250,22 @@ func init() {
 			"properties": map[string]any{
 				"path": map[string]any{
 					"type":        "string",
-					"minLength":   1,
-					"description": "Path of the existing file to edit (project-relative or absolute). Emit this first, then provide old/new or edits.",
+					"description": "Path of the existing file to edit (project-relative or absolute).",
 				},
-				"old": map[string]any{
+				"oldString": map[string]any{
 					"type":        "string",
-					"minLength":   1,
-					"description": "Required when edits is omitted. Exact CURRENT text to find; it must be non-empty and unique in the file.",
+					"description": "The exact current text to find. Must be non-empty and, unless replaceAll is set, occur exactly once.",
 				},
-				"new": map[string]any{
+				"newString": map[string]any{
 					"type":        "string",
-					"description": "Required when edits is omitted. Replacement text for old; may be empty only to delete the matched region.",
+					"description": "Replacement text for oldString; may be empty only to delete the matched region.",
 				},
-				"edits": map[string]any{
-					"type":        "array",
-					"minItems":    1,
-					"description": "Alternative to old/new: one or more replacements applied together. Each item is `{\"old\": string, \"new\": string}` and old must be non-empty.",
-					"items": map[string]any{
-						"type": "object",
-						"properties": map[string]any{
-							"old": map[string]any{"type": "string", "minLength": 1, "description": "Exact non-empty CURRENT text to find."},
-							"new": map[string]any{"type": "string", "description": "Replacement text; may be empty to delete."},
-						},
-						"required": []string{"old", "new"},
-					},
+				"replaceAll": map[string]any{
+					"type":        "boolean",
+					"description": "Replace every occurrence of oldString instead of requiring exactly one (default false).",
 				},
 			},
-			"required": []string{"path"},
-			"anyOf": []any{
-				map[string]any{"required": []string{"old", "new"}},
-				map[string]any{"required": []string{"edits"}},
-			},
+			"required": []string{"path", "oldString", "newString"},
 		},
 		Run: func(ctx context.Context, args map[string]any, env Env) (string, error) {
 			rel := str(args, "path")
@@ -332,88 +280,64 @@ func init() {
 			if err != nil {
 				return "", err
 			}
-			edits, err := collectEdits(args)
-			if err != nil {
-				return "", err
+			oldText := str(args, "oldString")
+			newText := str(args, "newString")
+			replaceAll, _ := args["replaceAll"].(bool)
+			if oldText == newText {
+				return fmt.Sprintf("no changes needed in %s (replacement was already identical).", rel), nil
 			}
-			out, applied, err := applyEdits(string(data), edits, rel)
+			if replaceAll {
+				out, count, err := mkedit.Apply(string(data), oldText, newText, true)
+				if err != nil {
+					return "", enrichStrReplaceError(err, data, rel)
+				}
+				if count == 0 || out == string(data) {
+					return fmt.Sprintf("no changes needed in %s (replacement already identical).", rel), nil
+				}
+				if _, err := atomicWriteFile(ctx, full, []byte(out), 0o644); err != nil {
+					return "", err
+				}
+				return fmt.Sprintf("edited %s (%d replacements).", rel, count), nil
+			}
+			out, applied, err := applyEdits(string(data), []editPair{{old: oldText, new: newText}}, rel)
 			if err != nil {
 				return "", enrichStrReplaceError(err, data, rel)
 			}
 			if applied == 0 {
-				return fmt.Sprintf("no changes needed in %s (all replacements were already identical).", rel), nil
+				return fmt.Sprintf("no changes needed in %s (replacement was already identical).", rel), nil
 			}
 			if _, err := atomicWriteFile(ctx, full, []byte(out), 0o644); err != nil {
 				return "", err
 			}
-			if applied == 1 {
-				return fmt.Sprintf("edited %s (1 replacement).", rel), nil
-			}
-			return fmt.Sprintf("edited %s (%d replacements).", rel, applied), nil
-		},
-	})
-
-	register(Definition{
-		Name:          "list_directory",
-		Description:   "List files and folders in a directory (project-relative or absolute). Entries are sorted alphabetically with a trailing `/` on directories; dotfiles are included. Output is capped by `limit` (default 500) so large trees stay bounded.",
-		PromptSnippet: "List directory contents",
-		Parameters: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"path":  map[string]any{"type": "string", "description": "Directory path. Empty = project root."},
-				"limit": map[string]any{"type": "integer", "description": "Maximum entries to return (default 500)."},
-			},
-		},
-		Run: func(_ context.Context, args map[string]any, env Env) (string, error) {
-			rel := str(args, "path")
-			if rel == "" {
-				rel = "."
-			}
-			full, err := resolve(env.Root, rel)
-			if err != nil {
-				return "", err
-			}
-			entries, err := os.ReadDir(full)
-			if err != nil {
-				return "", err
-			}
-			sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
-			limit := intArg(args, "limit", 500)
-			var b strings.Builder
-			fmt.Fprintf(&b, "%s:\n", rel)
-			shown := 0
-			for _, e := range entries {
-				if shown >= limit {
-					fmt.Fprintf(&b, "[truncated at %d entries of %d — raise `limit` to see more]\n", limit, len(entries))
-					break
-				}
-				if e.IsDir() {
-					fmt.Fprintf(&b, "  %s/\n", e.Name())
-				} else {
-					fmt.Fprintf(&b, "  %s\n", e.Name())
-				}
-				shown++
-			}
-			return b.String(), nil
+			return fmt.Sprintf("edited %s (1 replacement).", rel), nil
 		},
 	})
 
 	register(Definition{
 		Name:          "glob",
-		Description:   "Find files matching a glob pattern (e.g. `**/*.go` or `internal/**/*_test.go`).",
+		Description:   "Find files matching a glob pattern (e.g. `**/*.go` or `internal/**/*_test.go`). Optionally search under a different base path.",
 		PromptSnippet: "Find files by glob pattern",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"pattern": map[string]any{"type": "string", "description": "Glob pattern relative to the project root."},
+				"pattern": map[string]any{"type": "string", "description": "Glob pattern, e.g. `**/*.go`."},
+				"path":    map[string]any{"type": "string", "description": "Optional base directory for the search (default: project root)."},
 				"limit":   map[string]any{"type": "integer", "description": "Maximum number of results (default 200)."},
 			},
 			"required": []string{"pattern"},
 		},
 		Run: func(_ context.Context, args map[string]any, env Env) (string, error) {
 			pattern := str(args, "pattern")
+			root := env.Root
+			if base := str(args, "path"); base != "" {
+				full, err := resolve(env.Root, base)
+				if err != nil {
+					return "", err
+				}
+				root = full
+			}
 			limit := intArg(args, "limit", 200)
-			matches, err := globWalk(env.Root, pattern, limit)
+			matches, err := globWalk(root, pattern, limit)
 			if err != nil {
 				return "", err
 			}
@@ -582,9 +506,9 @@ func enrichStrReplaceError(err error, data []byte, rel string) error {
 	fmt.Fprintf(&b, "\ncurrent_file: %s\ncurrent_bytes: %d\ncurrent_lines: %d\ncurrent_sha256: %s", rel, report.Bytes, report.Lines, report.SHA256)
 	start, end, excerpt := closestCurrentText(string(data), targetErr.Needle, 3)
 	if excerpt != "" {
-		fmt.Fprintf(&b, "\nnearby_current_text: lines %d-%d\n%s\nretry_hint: read_files path=%s offset=%d limit=%d, then retry with exact current text", start, end, excerpt, rel, start, end-start+1)
+		fmt.Fprintf(&b, "\nnearby_current_text: lines %d-%d\n%s\nretry_hint: read path=%s offset=%d limit=%d, then retry with exact current text", start, end, excerpt, rel, start, end-start+1)
 	} else {
-		fmt.Fprintf(&b, "\nretry_hint: read_files path=%s with a narrow offset/limit, then retry against the current SHA-256 above", rel)
+		fmt.Fprintf(&b, "\nretry_hint: read path=%s with a narrow offset/limit, then retry against the current SHA-256 above", rel)
 	}
 	return errors.New(b.String())
 }

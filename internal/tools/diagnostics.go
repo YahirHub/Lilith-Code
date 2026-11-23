@@ -38,7 +38,7 @@ func recordToolDiagnostic(name string, args map[string]any, env Env, output stri
 		message = runErr.Error()
 	} else if strings.HasPrefix(strings.ToLower(strings.TrimSpace(output)), "error:") {
 		message = strings.TrimSpace(output)
-	} else if strings.EqualFold(strings.TrimSpace(name), "run_terminal_command") {
+	} else if strings.EqualFold(strings.TrimSpace(name), "shell") {
 		exitCode, timedOut, failed := terminalFailureSummary(output)
 		if !failed {
 			return
@@ -46,9 +46,9 @@ func recordToolDiagnostic(name string, args map[string]any, env Env, output stri
 		metadata["exit_code"] = exitCode
 		metadata["timed_out"] = timedOut
 		if timedOut {
-			message = "run_terminal_command terminó por timeout"
+			message = "shell terminó por timeout"
 		} else {
-			message = fmt.Sprintf("run_terminal_command terminó con exit_code %d", exitCode)
+			message = fmt.Sprintf("shell terminó con exit_code %d", exitCode)
 		}
 	} else {
 		return

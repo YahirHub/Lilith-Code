@@ -42,14 +42,14 @@ func TestTodoWidgetRendersPlanAboveInputWithoutEmoji(t *testing.T) {
 func TestTodoBlockCarriesExactRevisionIntoSystemPrompt(t *testing.T) {
 	ctx := &AppContext{Styles: NewStyles(DefaultTheme())}
 	m := ChatModel{ctx: ctx, todos: todoTestManager(t)}
-	prompt := systemPrompt([]string{"todo_write"}, "", "", m.todoBlock(), "")
+	prompt := systemPrompt([]string{"todowrite"}, "", "", m.todoBlock(), "")
 	if !strings.Contains(prompt, `<todo_state revision="1">`) {
 		t.Fatalf("missing todo checkpoint:\n%s", prompt)
 	}
 	if !strings.Contains(prompt, "[in_progress] implement: Implement todo tool <- inspect") {
 		t.Fatalf("missing exact task state:\n%s", prompt)
 	}
-	if !strings.Contains(prompt, "When todo_write is available") {
+	if !strings.Contains(prompt, "When todowrite is available") {
 		t.Fatalf("missing stable TodoWrite guidance:\n%s", prompt)
 	}
 }
@@ -89,9 +89,9 @@ func TestTodoWidgetCanExpandAndCollapse(t *testing.T) {
 }
 
 func TestDescribeTodoCallIsCompact(t *testing.T) {
-	call := makeToolCall("todo_write", `{"tasks":[{"key":"a"},{"key":"b"}]}`)
+	call := makeToolCall("todowrite", `{"todos":[{"content":"a"},{"content":"b"}]}`)
 	got := describeCall(call)
-	if got != "$ todo_write 2 tarea(s)" {
+	if got != "$ todowrite 2 tarea(s)" {
 		t.Fatalf("got %q", got)
 	}
 }

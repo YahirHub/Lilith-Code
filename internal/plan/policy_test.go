@@ -3,13 +3,13 @@ package plan
 import "testing"
 
 func TestPlanToolVisibility(t *testing.T) {
-	if ToolVisible(Plan, "create_file", true) {
+	if ToolVisible(Plan, "write", true) {
 		t.Fatal("mutating file tool leaked into plan mode")
 	}
-	if ToolVisible(Plan, "todo_write", false) {
-		t.Fatal("todo_write should be hidden in plan mode")
+	if ToolVisible(Plan, "todowrite", false) {
+		t.Fatal("todowrite should be hidden in plan mode")
 	}
-	if !ToolVisible(Plan, "run_terminal_command", true) {
+	if !ToolVisible(Plan, "shell", true) {
 		t.Fatal("terminal inspection should remain visible")
 	}
 }

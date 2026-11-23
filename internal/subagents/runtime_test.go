@@ -83,29 +83,29 @@ func TestRunDefaultAgentModelUsesParentTurnModel(t *testing.T) {
 func TestPlanParentForcesChildReadOnly(t *testing.T) {
 	a := agents.Agent{Name: "worker", Description: "writes"}
 	p := newToolPolicy(a, "plan", false)
-	def, _ := tools.Get("create_file")
-	if p.visible("create_file", def) {
+	def, _ := tools.Get("write")
+	if p.visible("write", def) {
 		t.Fatal("write leaked through parent plan mode")
 	}
 }
 
 func TestClaudeToolMapping(t *testing.T) {
 	p := newToolPolicy(agents.Agent{Tools: []string{"Read", "Glob", "Grep"}}, "build", false)
-	for _, name := range []string{"read_files", "glob", "code_search"} {
+	for _, name := range []string{"read", "glob", "grep"} {
 		def, _ := tools.Get(name)
 		if !p.visible(name, def) {
 			t.Fatalf("%s should be visible", name)
 		}
 	}
-	def, _ := tools.Get("create_file")
-	if p.visible("create_file", def) {
+	def, _ := tools.Get("write")
+	if p.visible("write", def) {
 		t.Fatal("create_file should not be visible")
 	}
 }
 
 func TestFrontendBrowserAuditorToolMapping(t *testing.T) {
 	p := newToolPolicy(agents.Agent{Tools: []string{"Read", "Glob", "Grep", "Bash", "Skill", "browser"}}, "build", false)
-	for _, name := range []string{"read_files", "glob", "code_search", "run_terminal_command", "skill_read", "skill_search", "skill_files", "browser"} {
+	for _, name := range []string{"read", "glob", "grep", "shell", "skill", "browser"} {
 		def, ok := tools.Get(name)
 		if !ok {
 			t.Fatalf("tool %s is not registered", name)
@@ -114,7 +114,7 @@ func TestFrontendBrowserAuditorToolMapping(t *testing.T) {
 			t.Fatalf("%s should be visible to frontend browser auditor", name)
 		}
 	}
-	for _, name := range []string{"create_file", "write_file", "str_replace", "apply_diff"} {
+	for _, name := range []string{"write", "edit", "patch"} {
 		def, _ := tools.Get(name)
 		if p.visible(name, def) {
 			t.Fatalf("%s must stay hidden from frontend browser auditor", name)
@@ -141,7 +141,7 @@ func TestWorktreeIsolationRequiresRepository(t *testing.T) {
 
 func TestOpenCodeLegacyDisabledToolsStayDenied(t *testing.T) {
 	p := newToolPolicy(agents.Agent{ToolFlags: map[string]bool{"write": false, "bash": false}}, "build", false)
-	for _, name := range []string{"create_file", "write_file", "append_file", "str_replace", "apply_diff", "run_terminal_command"} {
+	for _, name := range []string{"write", "edit", "patch", "shell"} {
 		def, _ := tools.Get(name)
 		if p.visible(name, def) {
 			t.Fatalf("%s should be denied by legacy OpenCode tools map", name)
@@ -161,7 +161,7 @@ func TestNestedAgentAvailableUntilDepthLimit(t *testing.T) {
 	// Runtime wiring supplies RunAgent while below the depth ceiling, which is
 	// the availability gate used by the canonical Agent tool.
 	env.RunAgent = func(context.Context, tools.AgentRequest) (tools.AgentResult, error) { return tools.AgentResult{}, nil }
-	def, _ := tools.Get("Agent")
+	def, _ := tools.Get("subagent")
 	if def.Available == nil || !def.Available(env) {
 		t.Fatal("Agent should be available below nesting depth")
 	}
@@ -285,7 +285,7 @@ func TestRunEmitsObservableLifecycle(t *testing.T) {
 	var call openai.ToolCall
 	call.ID = "call-read"
 	call.Type = "function"
-	call.Function.Name = "read_files"
+	call.Function.Name = "read"
 	call.Function.Arguments = `{"paths":["hello.txt"]}`
 	fake := &scriptedStreamer{responses: [][]openai.Chunk{
 		{{Thinking: "inspect"}, {ToolCalls: []openai.ToolCall{call}}},
@@ -355,7 +355,7 @@ func TestChildPromptAdvertisesAgentsOnlyBelowNestingLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(toolJSON), `"name":"Agent"`) {
+	if !strings.Contains(string(toolJSON), `"name":"subagent"`) {
 		t.Fatalf("nested-capable child did not receive Agent tool schema: %s", toolJSON)
 	}
 
@@ -377,7 +377,7 @@ func TestChildPromptAdvertisesAgentsOnlyBelowNestingLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(toolJSON), `"name":"Agent"`) {
+	if strings.Contains(string(toolJSON), `"name":"subagent"`) {
 		t.Fatalf("Agent tool leaked into child at nesting ceiling: %s", toolJSON)
 	}
 }
@@ -437,7 +437,7 @@ func TestWorktreeBaseRefHonorsTrustedClaudeSetting(t *testing.T) {
 
 func TestBackgroundPolicyUsesClaudeNarrowBuiltinSet(t *testing.T) {
 	p := newToolPolicy(agents.Agent{}, "build", true)
-	if !p.allowsName("read_files") || !p.allowsName("run_terminal_command") || !p.allowsName("Agent") {
+	if !p.allowsName("read") || !p.allowsName("shell") || !p.allowsName("subagent") {
 		t.Fatal("background agent lost allowed core tools")
 	}
 	if p.allowsName("create_goal") {
@@ -450,7 +450,7 @@ func TestRunForkInheritsConversationAndDropsDanglingToolCall(t *testing.T) {
 	var dangling openai.ToolCall
 	dangling.ID = "call-fork"
 	dangling.Type = "function"
-	dangling.Function.Name = "Agent"
+	dangling.Function.Name = "subagent"
 	dangling.Function.Arguments = `{"subagent_type":"fork"}`
 	cfg := Config{
 		Client: fake, ConfigDir: t.TempDir(), Root: t.TempDir(), ParentProviderID: "p", ParentModelID: "m",
@@ -460,7 +460,7 @@ func TestRunForkInheritsConversationAndDropsDanglingToolCall(t *testing.T) {
 			{Role: "user", Content: "original request"},
 			{Role: "assistant", Content: "I will branch this.", ToolCalls: []openai.ToolCall{dangling}},
 		},
-		ParentToolNames: []string{"read_files"},
+		ParentToolNames: []string{"read"},
 	}
 	_, err := Run(context.Background(), cfg, tools.AgentRequest{
 		Agent:  agents.Agent{Name: "fork", Description: "branch", Model: "default"},
@@ -489,7 +489,7 @@ func TestRunForkInheritsConversationAndDropsDanglingToolCall(t *testing.T) {
 		t.Fatalf("fork task=%#v", got)
 	}
 	if len(request.Tools) != 1 {
-		t.Fatalf("fork tools=%d, want inherited read_files", len(request.Tools))
+		t.Fatalf("fork tools=%d, want inherited read", len(request.Tools))
 	}
 }
 
@@ -755,7 +755,7 @@ func (s *nestedCancelStreamer) Stream(ctx context.Context, _ openai.Request) <-c
 		var call openai.ToolCall
 		call.ID = "call-child"
 		call.Type = "function"
-		call.Function.Name = "Agent"
+		call.Function.Name = "subagent"
 		call.Function.Arguments = `{"description":"nested check","prompt":"wait until canceled","subagent_type":"child"}`
 		ch <- openai.Chunk{ToolCalls: []openai.ToolCall{call}}
 		close(ch)
@@ -862,7 +862,7 @@ func TestPureAgentToolBatchRunsConcurrentlyAndPreservesOrder(t *testing.T) {
 	for i, name := range []string{"first", "second"} {
 		calls[i].ID = "call-" + name
 		calls[i].Type = "function"
-		calls[i].Function.Name = "Agent"
+		calls[i].Function.Name = "subagent"
 		calls[i].Function.Arguments = fmt.Sprintf(`{"description":"run %s","prompt":"do %s","subagent_type":"%s"}`, name, name, name)
 	}
 	resultCh := make(chan []openai.Message, 1)

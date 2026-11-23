@@ -38,25 +38,25 @@ func (m *ChatModel) toolHookRunner() *hooks.Runner {
 
 func claudeToolName(name string) string {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "run_terminal_command":
+	case "shell":
 		return "Bash"
-	case "read_files":
+	case "read":
 		return "Read"
-	case "glob", "list_directory":
+	case "glob":
 		return "Glob"
-	case "code_search":
+	case "grep":
 		return "Grep"
-	case "create_file", "write_file", "append_file":
+	case "write":
 		return "Write"
-	case "str_replace", "apply_diff":
+	case "edit", "patch":
 		return "Edit"
-	case "read_url":
+	case "webfetch":
 		return "WebFetch"
-	case "web_search":
+	case "websearch":
 		return "WebSearch"
 	case "agent", "task":
 		return "Agent"
-	case "todo_write":
+	case "todowrite":
 		return "TodoWrite"
 	default:
 		return name

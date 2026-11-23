@@ -8,20 +8,20 @@ import (
 	"testing"
 )
 
-func TestApplyDiffBasic(t *testing.T) {
+func TestPatchBasic(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "greet.txt")
 	orig := "hello\nworld\nfoo\n"
 	if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	def, ok := Get("apply_diff")
+	def, ok := Get("patch")
 	if !ok {
-		t.Fatal("apply_diff not registered")
+		t.Fatal("patch not registered")
 	}
-	diff := "@@ -1,3 +1,3 @@\n hello\n-world\n+earth\n foo\n"
-	env := Env{Root: dir}
-	out, err := def.Run(context.Background(), map[string]any{"path": "greet.txt", "diff": diff}, env)
+	patchText := "--- a/greet.txt\n+++ b/greet.txt\n@@ -1,3 +1,3 @@\n hello\n-world\n+earth\n foo\n"
+	env := Env{Root: dir, ModelID: "gpt-5"}
+	out, err := def.Run(context.Background(), map[string]any{"patchText": patchText}, env)
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -35,41 +35,41 @@ func TestApplyDiffBasic(t *testing.T) {
 	}
 }
 
-func TestApplyDiffContextMismatch(t *testing.T) {
+func TestPatchContextMismatch(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "a.txt")
 	os.WriteFile(path, []byte("a\nb\nc\n"), 0o644)
-	def, _ := Get("apply_diff")
-	diff := "@@ -1,3 +1,3 @@\n a\n-XX\n+d\n c\n"
-	env := Env{Root: dir}
-	if _, err := def.Run(context.Background(), map[string]any{"path": "a.txt", "diff": diff}, env); err == nil {
+	def, _ := Get("patch")
+	patchText := "--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n a\n-XX\n+d\n c\n"
+	env := Env{Root: dir, ModelID: "gpt-5"}
+	if _, err := def.Run(context.Background(), map[string]any{"patchText": patchText}, env); err == nil {
 		t.Fatal("expected mismatch error")
 	}
 }
 
-func TestReadFilesRejectsImage(t *testing.T) {
+func TestReadRejectsImageWithoutVision(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "logo.png")
 	os.WriteFile(path, []byte("\x89PNG\r\n\x1a\nblob"), 0o644)
-	def, _ := Get("read_files")
+	def, _ := Get("read")
 	env := Env{Root: dir}
-	out, err := def.Run(context.Background(), map[string]any{"paths": []any{"logo.png"}}, env)
+	out, err := def.Run(context.Background(), map[string]any{"path": "logo.png"}, env)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "[image png") {
-		t.Errorf("expected image note, got %s", out)
+	if !strings.Contains(out, "[image png") || !strings.Contains(out, "no vision access") {
+		t.Errorf("expected image/no-vision note, got %s", out)
 	}
 }
 
-func TestListDirectoryLimit(t *testing.T) {
+func TestReadDirectoryLimit(t *testing.T) {
 	dir := t.TempDir()
 	for _, n := range []string{"a.txt", "b.txt", "c.txt"} {
 		os.WriteFile(filepath.Join(dir, n), []byte("x"), 0o644)
 	}
-	def, _ := Get("list_directory")
+	def, _ := Get("read")
 	env := Env{Root: dir}
-	out, err := def.Run(context.Background(), map[string]any{"limit": 2}, env)
+	out, err := def.Run(context.Background(), map[string]any{"path": ".", "limit": 2}, env)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,18 +78,17 @@ func TestListDirectoryLimit(t *testing.T) {
 	}
 }
 
-func TestApplyDiffPreservesBOMAndCRLF(t *testing.T) {
+func TestPatchPreservesBOMAndCRLF(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "windows.txt")
 	if err := os.WriteFile(path, []byte("\uFEFFalpha\r\nbeta\r\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err := Execute(context.Background(), "apply_diff", map[string]any{
-		"path": "windows.txt",
-		"diff": "@@ -1,2 +1,2 @@\n alpha\n-beta\n+BETA",
-	}, Env{Root: dir})
+	_, err := Execute(context.Background(), "patch", map[string]any{
+		"patchText": "--- a/windows.txt\n+++ b/windows.txt\n@@ -1,2 +1,2 @@\n alpha\n-beta\n+BETA",
+	}, Env{Root: dir, ModelID: "gpt-5"})
 	if err != nil {
-		t.Fatalf("apply_diff failed on CRLF file: %v", err)
+		t.Fatalf("patch failed on CRLF file: %v", err)
 	}
 	got, _ := os.ReadFile(path)
 	want := "\uFEFFalpha\r\nBETA\r\n"

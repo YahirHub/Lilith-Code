@@ -18,13 +18,15 @@ var (
 
 func init() {
 	register(Definition{
-		Name:          "read_url",
-		Description:   "Fetch a public URL and return its plain text (useful for online documentation).",
+		Name:          "webfetch",
+		Description:   "Fetch a URL and return its content. format text/markdown returns extracted readable text; format html returns the raw HTML. Useful for online documentation and pages the model cannot otherwise see.",
 		PromptSnippet: "Fetch public documentation or web text from a URL",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"url": map[string]any{"type": "string", "description": "Full http(s) URL."},
+				"url":     map[string]any{"type": "string", "description": "Full http(s) URL."},
+				"format":  map[string]any{"type": "string", "enum": []string{"text", "markdown", "html"}, "description": "Output format (default text). html returns the raw page source."},
+				"timeout": map[string]any{"type": "integer", "description": "Optional request timeout in seconds (default 30)."},
 			},
 			"required": []string{"url"},
 		},
@@ -33,7 +35,11 @@ func init() {
 			if !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
 				return "", fmt.Errorf("invalid URL: %s", url)
 			}
-			runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			timeout := 30 * time.Second
+			if secs := intArg(args, "timeout", 0); secs > 0 {
+				timeout = time.Duration(secs) * time.Second
+			}
+			runCtx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
 			req, err := http.NewRequestWithContext(runCtx, http.MethodGet, url, nil)
 			if err != nil {
@@ -53,6 +59,9 @@ func init() {
 				return "", err
 			}
 			text := string(body)
+			if str(args, "format") == "html" {
+				return text, nil
+			}
 			if strings.Contains(resp.Header.Get("Content-Type"), "html") {
 				text = tagPattern.ReplaceAllString(text, " ")
 				text = anyTagPattern.ReplaceAllString(text, " ")

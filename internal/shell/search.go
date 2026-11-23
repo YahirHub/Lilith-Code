@@ -40,7 +40,7 @@ func IsRepositorySearchCommand(command string) bool {
 // validateRepositorySearch rejects the common model-generated command
 // `grep -rn "pattern"` when it has no explicit target. GNU grep treats that as
 // the current directory and may walk metadata, dependencies and build output;
-// other grep implementations differ. Lilith already has code_search for this
+// other grep implementations differ. Lilith already has the grep tool for this
 // job, so failing before process creation is safer and portable.
 func validateRepositorySearch(command string) error {
 	tokens, ok := tokenizeSimpleShellCommand(command)
@@ -55,7 +55,7 @@ func validateRepositorySearch(command string) error {
 	if !recursive || !hasPattern || fileOperands > 0 {
 		return nil
 	}
-	return fmt.Errorf("recursive grep without an explicit path was blocked before execution: use code_search for repository content, or pass a concrete file/directory and exclusions; no command was run")
+	return fmt.Errorf("recursive grep without an explicit path was blocked before execution: use the grep tool for repository content, or pass a concrete file/directory and exclusions; no command was run")
 }
 
 func leadingCommandSegment(command string) string {

@@ -1278,7 +1278,7 @@ func (m *ChatModel) restoreTranscriptEntries(entries []session.TranscriptEntry, 
 		msg := ChatMessage{Kind: messageKindFromName(e.Kind), Content: e.Content, Time: e.Time}
 		if msg.Kind == MsgTool {
 			plain := strings.TrimSpace(e.Content)
-			if strings.HasPrefix(plain, "$ plan_question") || strings.HasPrefix(plain, "$ plan_exit") || strings.HasPrefix(plain, "$ todo_write") {
+			if strings.HasPrefix(plain, "$ question") || strings.HasPrefix(plain, "$ plan_exit") || strings.HasPrefix(plain, "$ todowrite") {
 				continue
 			}
 		}
@@ -4304,7 +4304,7 @@ func (m *ChatModel) switchCreateToolToEditors() {
 			next = append(next, name)
 		}
 	}
-	for _, name := range []string{"read_files", "str_replace", "apply_diff"} {
+	for _, name := range []string{"read", "edit", "patch"} {
 		if seen[name] {
 			continue
 		}
@@ -4420,7 +4420,7 @@ func summarizeToolResults(results []openai.Message) string {
 			continue
 		}
 		name := strings.TrimSpace(r.Name)
-		if isCreateFileTool(name) || name == "str_replace" {
+		if isCreateFileTool(name) || name == "edit" {
 			lines = append(lines, content)
 			continue
 		}
@@ -4444,11 +4444,11 @@ func describeCall(c openai.ToolCall) string {
 	if isTodoToolName(c.Function.Name) {
 		count := todoCallTaskCount(c.Function.Arguments)
 		if count >= 0 {
-			return fmt.Sprintf("$ todo_write %d tarea(s)", count)
+			return fmt.Sprintf("$ todowrite %d tarea(s)", count)
 		}
-		return "$ todo_write"
+		return "$ todowrite"
 	}
-	if c.Function.Name == "Agent" || c.Function.Name == "Task" || c.Function.Name == "task" || c.Function.Name == "agent" {
+	if c.Function.Name == "subagent" || c.Function.Name == "Agent" || c.Function.Name == "Task" || c.Function.Name == "task" || c.Function.Name == "agent" {
 		var args map[string]any
 		if json.Unmarshal([]byte(c.Function.Arguments), &args) == nil {
 			name, _ := args["subagent_type"].(string)
@@ -4893,15 +4893,15 @@ func systemPrompt(activeTools []string, skillsBlock, agentsBlock, todoBlock, mod
 	b.WriteString(base)
 	b.WriteString("\n\nTool-use guidelines:\n")
 	for _, rule := range []string{
-		"Use only tool names present in the schemas for this turn; tool_search can discover additional capabilities when needed.",
+		"Use only tool names present in the schemas for this turn; the full tool set is always visible, so never guess a tool name that is not in the schemas.",
 		"When exact platform, tool, version, quoting or command syntax is uncertain, use local Knowledge tools before answering or executing; never replace missing evidence with a plausible guess. Knowledge supplies references, while Agent Skills remain separate workflows.",
 		"Never write partial files or placeholders such as `...`, `// rest of code`, `TODO: fill in`, or equivalent; changes must leave real files usable as-is.",
-		"For existing source files, prefer str_replace for precise replacements or apply_diff for unified patches. For str_replace, always send path plus both old and new, or a non-empty edits[] array; old must never be empty. Both tools validate against the current on-disk file; read when you need context or after a mismatch/ambiguity.",
-		"Use write_file for complete generated documents or intentional full-file regeneration; it atomically replaces an existing target by default. Use expected_sha256 only when you need to reject a replacement after a concurrent change. Use append_file for long reports built in bounded sections. Never use shell heredocs for large file content.",
-		"create_file is creation-only. The ambiguous legacy tool name `write` is unsupported.",
-		"Treat FILE_EXISTS, USE_CREATE_FILE and WRITE_BLOCKED as policy redirects and follow the result instead of repeating a rejected payload unchanged.",
-		"When todo_write is available, use it for work with three or more meaningful implementation steps and keep its snapshot synchronized with actual progress.",
-		"Use code_search for repository text search; it has a bounded pure-Go fallback, so do not install ripgrep solely to inspect source. run_terminal_command prefers the host shell and can fall back to shell=portable for its bounded Bash/POSIX-compatible subset; unsupported shell syntax fails explicitly, and the portable shell is neither full Bash nor a Linux userland and does not replace external git, gh, go, npm, docker or make executables.",
+		"For existing source files, prefer edit for precise replacements (path, oldString, newString — oldString must be the exact current text and non-empty) or patch for unified diffs on GPT-5-class models. Both validate against the current on-disk file; read when you need context or after a mismatch/ambiguity.",
+		"Use write for complete generated documents or intentional full-file regeneration; it atomically replaces an existing target by default and creates parent directories as needed. Use expected_sha256 only when you need to reject a replacement after a concurrent change. Never use shell heredocs for large file content.",
+		"There is no separate create-only tool: write both creates new files and replaces existing ones.",
+		"Treat policy redirects in tool results as instructions and follow them instead of repeating a rejected payload unchanged.",
+		"When todowrite is available, use it for work with three or more meaningful implementation steps and keep its snapshot synchronized with actual progress.",
+		"Use grep for repository text search; it has a bounded pure-Go fallback, so do not install ripgrep solely to inspect source. shell prefers the host shell and can fall back to its embedded portable interpreter for a bounded Bash/POSIX-compatible subset; unsupported shell syntax fails explicitly, and the portable shell is neither full Bash nor a Linux userland and does not replace external git, gh, go, npm, docker or make executables.",
 		"For frontend work, inspect the real UI before and after changes when a running app is available. For broad multi-page regression checks, delegate to the isolated frontend-browser-auditor agent when present so DOM snapshots, console and network noise stay out of the parent context.",
 		"Before finishing code changes, run relevant build/tests when a safe terminal tool is available; never run destructive commands unless the user explicitly requested that destructive action.",
 		"Preserve project conventions and unrelated content. Make the smallest safe change that satisfies the request.",

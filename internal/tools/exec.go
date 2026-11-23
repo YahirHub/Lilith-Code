@@ -29,37 +29,48 @@ const (
 
 func init() {
 	register(Definition{
-		Name: "run_terminal_command",
+		Name: "shell",
 		Description: fmt.Sprintf(
 			"Run a command in the project directory with automatic shell selection and return stdout, "+
-				"stderr and the exit code. Native host shells keep priority: Windows uses PowerShell/CMD syntax or an installed POSIX shell, while Linux/macOS/Termux prefer Bash/sh. When a POSIX shell is unavailable, Lilith can use an embedded pure-Go interpreter for a bounded Bash/POSIX-compatible subset (`shell=portable`) with a curated Go toolbox (`rg`, `grep`, `find`, `ls`, `cat`, `head`, `tail`, `wc`, `mkdir`, `touch`, `cp`, `mv`, `rm`, `chmod`, `sha256sum`). It does not emulate full Bash and does not emulate a full Linux userland: unsupported syntax fails explicitly, and commands such as git, gh, go, npm, docker or make still require their executable in PATH. Heredocs and oversized inline file-writing commands are rejected before execution; use write_file/append_file for generated content. `timeout_seconds` is optional: when omitted, builds/tests/installations run until completion or cancellation, while repository searches receive a 30-second safety deadline. Recursive grep without an explicit target is rejected before execution so the model can use code_search or provide a concrete path. Output is tail-truncated to the last %d lines / %dKB per "+
-				"stream; when truncated the full stream is saved to a temp file whose path is reported so you can inspect it with read_files.",
+				"stderr and the exit code. Native host shells keep priority: Windows uses PowerShell/CMD syntax or an installed POSIX shell, while Linux/macOS/Termux prefer Bash/sh. When a POSIX shell is unavailable, Lilith can use an embedded pure-Go interpreter for a bounded Bash/POSIX-compatible subset (`shell=portable`) with a curated Go toolbox (`rg`, `grep`, `find`, `ls`, `cat`, `head`, `tail`, `wc`, `mkdir`, `touch`, `cp`, `mv`, `rm`, `chmod`, `sha256sum`). It does not emulate full Bash and does not emulate a full Linux userland: unsupported syntax fails explicitly, and commands such as git, gh, go, npm, docker or make still require their executable in PATH. Heredocs and oversized inline file-writing commands are rejected before execution; use write for generated content. `timeout_seconds` is optional: when omitted, builds/tests/installations run until completion or cancellation, while repository searches receive a 30-second safety deadline. Recursive grep without an explicit target is rejected before execution so the model can use code_search or provide a concrete path. Output is tail-truncated to the last %d lines / %dKB per "+
+				"stream; when truncated the full stream is saved to a temp file whose path is reported so you can inspect it with read.",
 			bashOutputMaxLines, bashOutputMaxBytes/1024,
 		),
 		PromptSnippet: "Execute shell commands in the project directory",
 		PromptGuidelines: []string{
-			"Use code_search for repository text/source lookups; it has a pure-Go fallback and does not require ripgrep. Use run_terminal_command for builds, tests, git and shell inspection.",
-			"Omit timeout_seconds for long builds, installs and test suites unless a hard deadline is explicitly needed. Repository search commands receive a 30-second safety deadline when omitted.",
+			"Use grep for repository text/source lookups; it has a pure-Go fallback and does not require ripgrep. Use shell for builds, tests, git and shell inspection.",
+			"Omit timeout for long builds, installs and test suites unless a hard deadline is explicitly needed. Repository search commands receive a 30-second safety deadline when omitted.",
 			"Keep commands native to the detected host. shell=auto keeps PowerShell/CMD/Bash/sh ahead of the embedded portable interpreter. Use shell=portable only for its documented Bash/POSIX-compatible subset when no POSIX shell exists or when deterministic pure-Go execution is intentional.",
 			"The portable shell is bounded: heredocs, job control, process substitution, arrays and unsupported Bash extensions fail explicitly. It provides a curated file/search toolbox, not Git or a full Linux environment. Never assume git, gh, go, npm, docker, make or another external executable exists; inspect availability or use a dedicated Lilith tool.",
-			"Do not generate long files with heredocs, printf, PowerShell here-strings or base64 in the terminal. Use write_file for complete content or append_file for bounded sections; unsafe inline writes are blocked before execution.",
+			"Do not generate long files with heredocs, printf, PowerShell here-strings or base64 in the terminal. Use write to pass file content directly; unsafe inline writes are blocked before execution.",
 			"When discarding output, use the selected shell's null device (/dev/null for Bash/sh, $null for PowerShell, NUL for CMD). Lilith normalizes common cross-shell mistakes defensively.",
 		},
 		Mutating: true,
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"command":         map[string]any{"type": "string", "description": "Full command line to run using the selected shell syntax."},
-				"shell":           map[string]any{"type": "string", "enum": []string{"auto", "bash", "sh", "powershell", "cmd", "portable"}, "description": "Interpreter to use. auto prefers a compatible native shell and falls back to Lilith's embedded pure-Go interpreter for a bounded POSIX/Bash-compatible subset. portable selects that interpreter explicitly."},
-				"timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "description": "Optional hard deadline in seconds. When omitted, long-running builds/tests/installations are unlimited, while repository search commands use a 30-second safety deadline."},
+				"command": map[string]any{"type": "string", "description": "Full command line to run using the selected shell syntax."},
+				"workdir": map[string]any{"type": "string", "description": "Working directory for the command (default: project root)."},
+				"timeout": map[string]any{"type": "integer", "minimum": 1, "description": "Optional hard deadline in milliseconds. When omitted, long-running builds/tests/installations are unlimited, while repository search commands use a 30-second safety deadline."},
 			},
 			"required": []string{"command"},
 		},
 		Run: func(ctx context.Context, args map[string]any, env Env) (string, error) {
 			timeout := terminalCommandTimeout(args)
+			if ms := intArg(args, "timeout", 0); ms > 0 {
+				timeout = time.Duration(ms) * time.Millisecond
+			}
+			dir := env.Root
+			if wd := str(args, "workdir"); wd != "" {
+				full, err := resolve(env.Root, wd)
+				if err != nil {
+					return "", err
+				}
+				dir = full
+			}
 			res, err := shell.Run(ctx, shell.Request{
 				Command: str(args, "command"),
-				Dir:     env.Root,
+				Dir:     dir,
 				Timeout: timeout,
 				Shell:   str(args, "shell"),
 			})
@@ -72,7 +83,7 @@ func init() {
 			if res.TimedOut {
 				b.WriteString("timeout: yes\n")
 				if shell.IsRepositorySearchCommand(str(args, "command")) {
-					b.WriteString("hint: narrow the path/glob or use code_search for repository content\n")
+					b.WriteString("hint: narrow the path/glob or use grep for repository content\n")
 				}
 			}
 			if res.Canceled {
@@ -97,7 +108,7 @@ func init() {
 	})
 
 	register(Definition{
-		Name: "code_search",
+		Name: "grep",
 		Description: "Search file contents for a pattern. Lilith uses native ripgrep when available and transparently falls back to a bounded pure-Go search engine when it is absent. Returns matches as `path:line:text`. " +
 			"Options: `glob` filters files (e.g. `*.go`), `path` scopes the search directory (default: project root), " +
 			"`literal` treats `pattern` as a fixed string instead of a regex, `ignore_case` enables case-insensitive matching, " +
@@ -105,14 +116,14 @@ func init() {
 			"The Go fallback respects repository ignore files, skips hidden/VCS/dependency/build paths plus binary and oversized files by default, and still searches an explicitly requested ignored file. Long output is truncated; long lines are individually truncated to 500 chars.",
 		PromptSnippet: "Search repository contents with ripgrep or Lilith's native Go fallback",
 		PromptGuidelines: []string{
-			"Prefer code_search over terminal grep/rg for repository content. It works even when ripgrep is not installed.",
+			"Prefer grep over terminal grep/rg for repository content. It works even when ripgrep is not installed.",
 			"Scope broad searches with path or glob and raise limit only when the additional matches are necessary.",
 		},
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"pattern":     map[string]any{"type": "string", "description": "RE2-compatible regex (default) or literal string when `literal` is true."},
-				"glob":        map[string]any{"type": "string", "description": "Optional file filter, e.g. `*.go` or `**/*_test.go`."},
+				"include":     map[string]any{"type": "string", "description": "Optional file filter, e.g. `*.go` or `**/*_test.go`."},
 				"path":        map[string]any{"type": "string", "description": "Directory or file to search (default: project root)."},
 				"literal":     map[string]any{"type": "boolean", "description": "Treat `pattern` as a fixed string instead of a regex (default false)."},
 				"ignore_case": map[string]any{"type": "boolean", "description": "Case-insensitive match (default false)."},
@@ -122,6 +133,13 @@ func init() {
 			"required": []string{"pattern"},
 		},
 		Run: func(ctx context.Context, args map[string]any, env Env) (string, error) {
+			// `include` is the canonical OpenCode name for the file filter;
+			// the engines below read it as `glob`.
+			if _, ok := args["glob"]; !ok {
+				if inc := str(args, "include"); inc != "" {
+					args["glob"] = inc
+				}
+			}
 			pattern := str(args, "pattern")
 			if strings.TrimSpace(pattern) == "" {
 				return "", fmt.Errorf("empty pattern")

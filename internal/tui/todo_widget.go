@@ -279,10 +279,14 @@ func isTodoToolName(name string) bool {
 
 func todoCallTaskCount(raw string) int {
 	var payload struct {
+		Todos []json.RawMessage `json:"todos"`
 		Tasks []json.RawMessage `json:"tasks"`
 	}
 	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
 		return -1
+	}
+	if payload.Todos != nil {
+		return len(payload.Todos)
 	}
 	if payload.Tasks == nil {
 		return -1

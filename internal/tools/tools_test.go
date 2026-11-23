@@ -8,44 +8,34 @@ import (
 	"testing"
 )
 
-func TestSelectLazySurface(t *testing.T) {
-	if got := Select("hola"); len(got) != 0 {
-		t.Fatalf("un saludo no debe cargar esquemas, got %v", got)
-	}
-	got := Select("crea un archivo index.html con una web de gatitos")
+func TestSelectReturnsFullSetAlways(t *testing.T) {
+	got := Select("hola")
 	joined := strings.Join(got, ",")
-	for _, want := range []string{"create_file", "tool_search"} {
+	for _, want := range []string{"shell", "read", "edit", "write", "glob", "grep", "webfetch", "websearch", "todowrite", "skill", "subagent"} {
 		if !strings.Contains(joined, want) {
-			t.Fatalf("falta %s en %v", want, got)
+			t.Fatalf("full set missing %s: %v", want, got)
 		}
 	}
-	if len(got) >= len(Names()) {
-		t.Fatalf("la selección perezosa no debe cargar el catálogo completo: %v", got)
+	if len(got) != len(Names()) {
+		t.Fatalf("Select must return the complete registered set: %d vs %d", len(got), len(Names()))
 	}
 }
 
-func TestEditPromptDoesNotExposeCreateFile(t *testing.T) {
-	got := Select("modifica el archivo node-ocr/src/renderer/styles.css y crea un nuevo diseño visual")
-	joined := strings.Join(got, ",")
-	if strings.Contains(joined, "create_file") {
-		t.Fatalf("an existing-file edit prompt must not expose create_file: %v", got)
-	}
-	for _, want := range []string{"str_replace", "apply_diff", "read_files", "tool_search"} {
-		if !strings.Contains(joined, want) {
-			t.Fatalf("missing %s in edit surface %v", want, got)
+func TestCatalogHasNoLegacyGenericTools(t *testing.T) {
+	joined := "," + strings.Join(Names(), ",") + ","
+	for _, gone := range []string{"str_replace", "read_files", "create_file", "write_file", "append_file", "apply_diff", "list_directory", "run_terminal_command", "code_search", "read_url", "web_search", "todo_write", "plan_question", "list_skills", "skill_read", "skill_search", "skill_files", "tool_search", "Agent"} {
+		if strings.Contains(joined, ","+gone+",") {
+			t.Fatalf("legacy tool %s must not be registered: %v", gone, Names())
 		}
 	}
 }
 
-func TestPublicToolCatalogExposesNativeFileWriters(t *testing.T) {
-	joined := strings.Join(Names(), ",")
-	for _, want := range []string{"create_file", "write_file", "append_file"} {
-		if !strings.Contains(joined, want) {
+func TestPublicToolCatalogIsTheOpenCodeSetPlusLilithTools(t *testing.T) {
+	joined := "," + strings.Join(Names(), ",") + ","
+	for _, want := range []string{"shell", "read", "edit", "write", "patch", "glob", "grep", "webfetch", "websearch", "question", "todowrite", "skill", "subagent", "ssh_remote", "gitzip", "browser", "extract_image_text", "memory_read", "knowledge_search"} {
+		if !strings.Contains(joined, ","+want+",") {
 			t.Fatalf("%s should be public: %v", want, Names())
 		}
-	}
-	if strings.Contains(joined, ",write,") || strings.HasPrefix(joined, "write,") || strings.HasSuffix(joined, ",write") {
-		t.Fatalf("ambiguous legacy write must stay hidden: %v", Names())
 	}
 }
 
@@ -54,7 +44,7 @@ func TestWriteReadAndReplace(t *testing.T) {
 	env := Env{Root: root}
 	ctx := context.Background()
 
-	if _, err := Execute(ctx, "create_file", map[string]any{
+	if _, err := Execute(ctx, "write", map[string]any{
 		"path": "web/index.html", "content": "<h1>gatitos</h1>",
 	}, env); err != nil {
 		t.Fatal(err)
@@ -64,13 +54,13 @@ func TestWriteReadAndReplace(t *testing.T) {
 		t.Fatalf("archivo no escrito: %v %q", err, data)
 	}
 
-	out, err := Execute(ctx, "read_files", map[string]any{"paths": []any{"web/index.html"}}, env)
+	out, err := Execute(ctx, "read", map[string]any{"path": "web/index.html"}, env)
 	if err != nil || !strings.Contains(out, "gatitos") {
 		t.Fatalf("lectura fallida: %v %q", err, out)
 	}
 
-	if _, err := Execute(ctx, "str_replace", map[string]any{
-		"path": "web/index.html", "old": "gatitos", "new": "michis",
+	if _, err := Execute(ctx, "edit", map[string]any{
+		"path": "web/index.html", "oldString": "gatitos", "newString": "michis",
 	}, env); err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +74,7 @@ func TestPlaceholderPathsNeverCreateFiles(t *testing.T) {
 	root := t.TempDir()
 	env := Env{Root: root}
 	for _, path := range []string{"null", "./null", `.\null`, "NULL", "undefined", "nil", "<nil>", "(null)"} {
-		_, err := Execute(context.Background(), "create_file", map[string]any{
+		_, err := Execute(context.Background(), "write", map[string]any{
 			"path": path, "content": "must not be written",
 		}, env)
 		if err == nil || !strings.Contains(strings.ToLower(err.Error()), "placeholder path") {
@@ -127,63 +117,7 @@ func TestPreflightCreateFileDetectsExistingWithoutWriting(t *testing.T) {
 	}
 }
 
-func TestCreateFileSkipsExistingTargetWithoutOverwriting(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, "a.html")
-	before := []byte("<h1>hola</h1>")
-	if err := os.WriteFile(path, before, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	env := Env{Root: root}
-	out, err := Execute(context.Background(), "create_file", map[string]any{
-		"path": "a.html", "content": "nuevo",
-	}, env)
-	if err != nil {
-		t.Fatalf("existing file should be a recoverable skip, got %v", err)
-	}
-	if !strings.HasPrefix(out, "FILE_EXISTS:") || !strings.Contains(out, "str_replace") {
-		t.Fatalf("expected compact actionable FILE_EXISTS result, got %q", out)
-	}
-	got, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != string(before) {
-		t.Fatalf("create_file must never overwrite an existing target: %q", got)
-	}
-}
-
-func TestStrReplaceSkipsNoOpInsideBatch(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, "a.txt")
-	if err := os.WriteFile(path, []byte("alpha\nbeta\ngamma\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	env := Env{Root: root}
-	out, err := Execute(context.Background(), "str_replace", map[string]any{
-		"path": "a.txt",
-		"edits": []any{
-			map[string]any{"old": "alpha", "new": "ALPHA"},
-			map[string]any{"old": "beta", "new": "beta"},
-			map[string]any{"old": "gamma", "new": "GAMMA"},
-		},
-	}, env)
-	if err != nil {
-		t.Fatalf("un no-op no debe abortar el lote: %v", err)
-	}
-	if !strings.Contains(out, "2 replacements") {
-		t.Fatalf("se esperaban 2 reemplazos reales, got %q", out)
-	}
-	got, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != "ALPHA\nbeta\nGAMMA\n" {
-		t.Fatalf("contenido inesperado: %q", got)
-	}
-}
-
-func TestStrReplaceAllNoOpsSucceedsWithoutRewrite(t *testing.T) {
+func TestEditReplaceAllNoOpSucceedsWithoutRewrite(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "a.txt")
 	before := []byte("alpha\nbeta\n")
@@ -191,15 +125,11 @@ func TestStrReplaceAllNoOpsSucceedsWithoutRewrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := Env{Root: root}
-	out, err := Execute(context.Background(), "str_replace", map[string]any{
-		"path": "a.txt",
-		"edits": []any{
-			map[string]any{"old": "alpha", "new": "alpha"},
-			map[string]any{"old": "beta", "new": "beta"},
-		},
+	out, err := Execute(context.Background(), "edit", map[string]any{
+		"path": "a.txt", "oldString": "alpha", "newString": "alpha", "replaceAll": true,
 	}, env)
 	if err != nil {
-		t.Fatalf("un lote completamente idempotente debe ser éxito: %v", err)
+		t.Fatalf("un reemplazo idempotente debe ser éxito: %v", err)
 	}
 	if !strings.Contains(out, "no changes needed") {
 		t.Fatalf("salida inesperada: %q", out)
@@ -213,19 +143,19 @@ func TestStrReplaceAllNoOpsSucceedsWithoutRewrite(t *testing.T) {
 	}
 }
 
-func TestStrReplaceValidatesCurrentFileWithoutPriorRead(t *testing.T) {
+func TestEditValidatesCurrentFileWithoutPriorRead(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "a.txt")
 	if err := os.WriteFile(path, []byte("alpha\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err := Execute(context.Background(), "str_replace", map[string]any{
-		"path": "a.txt",
-		"old":  "alpha",
-		"new":  "ALPHA",
+	_, err := Execute(context.Background(), "edit", map[string]any{
+		"path":      "a.txt",
+		"oldString": "alpha",
+		"newString": "ALPHA",
 	}, Env{Root: root})
 	if err != nil {
-		t.Fatalf("str_replace should validate current disk content itself: %v", err)
+		t.Fatalf("edit should validate current disk content itself: %v", err)
 	}
 	got, _ := os.ReadFile(path)
 	if string(got) != "ALPHA\n" {
@@ -233,18 +163,18 @@ func TestStrReplaceValidatesCurrentFileWithoutPriorRead(t *testing.T) {
 	}
 }
 
-func TestApplyDiffValidatesCurrentFileWithoutPriorRead(t *testing.T) {
+func TestPatchValidatesCurrentFileWithoutPriorRead(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "a.txt")
 	if err := os.WriteFile(path, []byte("alpha\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err := Execute(context.Background(), "apply_diff", map[string]any{
-		"path": "a.txt",
-		"diff": "@@ -1,1 +1,1 @@\n-alpha\n+ALPHA",
-	}, Env{Root: root})
+	_, err := Execute(context.Background(), "patch", map[string]any{
+		"path":      "a.txt",
+		"patchText": "@@ -1,1 +1,1 @@\n-alpha\n+ALPHA",
+	}, Env{Root: root, ModelID: "gpt-5"})
 	if err != nil {
-		t.Fatalf("apply_diff should validate current disk content itself: %v", err)
+		t.Fatalf("patch should validate current disk content itself: %v", err)
 	}
 	got, _ := os.ReadFile(path)
 	if string(got) != "ALPHA\n" {
@@ -268,29 +198,17 @@ func TestGlobDoubleStar(t *testing.T) {
 	}
 }
 
-func TestToolSearchMaterializes(t *testing.T) {
-	var added []string
-	env := Env{Root: t.TempDir(), Materialize: func(n []string) { added = n }}
-	out, err := Execute(context.Background(), "tool_search", map[string]any{"query": "ejecutar comando"}, env)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out, "run_terminal_command") || len(added) == 0 {
-		t.Fatalf("tool_search no activó herramientas: %q %v", out, added)
-	}
-}
-
 func TestPromptInfoOnlyIncludesActiveTools(t *testing.T) {
-	lines, guidelines := PromptInfo([]string{"str_replace"})
+	lines, guidelines := PromptInfo([]string{"edit"})
 	joined := strings.Join(lines, "\n")
-	if !strings.Contains(joined, "str_replace: Make precise replacements") {
+	if !strings.Contains(joined, "edit: Replace an exact text block") {
 		t.Fatalf("missing active tool snippet: %q", joined)
 	}
-	if strings.Contains(joined, "run_terminal_command") {
+	if strings.Contains(joined, "shell") {
 		t.Fatalf("inactive tool leaked into prompt metadata: %q", joined)
 	}
 	if len(guidelines) == 0 {
-		t.Fatal("expected str_replace prompt guidelines")
+		t.Fatal("expected edit prompt guidelines")
 	}
 }
 
@@ -308,46 +226,5 @@ func TestMemoryWriteRejectsPlaceholderPath(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("memory placeholder created files: %v", entries)
-	}
-}
-
-func TestSelectPortableShellAndRipgrepQueries(t *testing.T) {
-	for _, query := range []string{"usa shell portable sin bash", "busca con ripgrep en el repositorio"} {
-		got := strings.Join(Select(query), ",")
-		if strings.Contains(query, "shell") && !strings.Contains(got, "run_terminal_command") {
-			t.Fatalf("portable shell query did not expose terminal tool: %q", got)
-		}
-		if strings.Contains(query, "ripgrep") && !strings.Contains(got, "code_search") {
-			t.Fatalf("ripgrep query did not expose code_search: %q", got)
-		}
-	}
-}
-
-func TestToolSearchMaterializesPortableShell(t *testing.T) {
-	var added []string
-	env := Env{Root: t.TempDir(), Materialize: func(n []string) { added = append(added, n...) }}
-	out, err := Execute(context.Background(), "tool_search", map[string]any{"query": "portable shell"}, env)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out, "run_terminal_command") || !strings.Contains(strings.Join(added, ","), "run_terminal_command") {
-		t.Fatalf("portable shell was not materialized: out=%q added=%v", out, added)
-	}
-}
-
-func TestSelectGitHubDockerAndFrontendAuditQueries(t *testing.T) {
-	cases := []struct {
-		query string
-		want  string
-	}{
-		{query: "usa gh para hacer merge del pull request", want: "run_terminal_command"},
-		{query: "revisa docker compose y sus contenedores", want: "run_terminal_command"},
-		{query: "audita frontend y revisa todas las páginas", want: "browser"},
-	}
-	for _, tc := range cases {
-		got := strings.Join(Select(tc.query), ",")
-		if !strings.Contains(got, tc.want) {
-			t.Fatalf("query %q did not expose %s: %q", tc.query, tc.want, got)
-		}
 	}
 }

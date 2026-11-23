@@ -97,31 +97,31 @@ func portableToolNames(external string) []string {
 	}
 	switch strings.ToLower(strings.TrimSpace(v)) {
 	case "read":
-		return []string{"read_files"}
+		return []string{"read"}
 	case "glob":
 		return []string{"glob"}
 	case "grep", "search":
-		return []string{"code_search"}
+		return []string{"grep"}
 	case "list", "list_directory":
-		return []string{"list_directory"}
+		return []string{"read"}
 	case "bash", "powershell":
-		return []string{"run_terminal_command"}
+		return []string{"shell"}
 	case "edit":
-		return []string{"str_replace", "apply_diff"}
+		return []string{"edit", "patch"}
 	case "write":
-		return []string{"create_file", "write_file", "append_file", "str_replace", "apply_diff"}
+		return []string{"write", "edit", "patch"}
 	case "webfetch":
-		return []string{"read_url"}
+		return []string{"webfetch"}
 	case "websearch":
-		return []string{"web_search"}
+		return []string{"websearch"}
 	case "todowrite":
-		return []string{"todo_write"}
+		return []string{"todowrite"}
 	case "skill":
-		return []string{"list_skills", "skill_read", "skill_search", "skill_files"}
+		return []string{"skill"}
 	case "toolsearch":
-		return []string{"tool_search"}
+		return nil // no meta-tool: the full set is always visible
 	case "agent", "task":
-		return []string{"Agent"}
+		return []string{"subagent"}
 	default:
 		if _, ok := tools.Get(v); ok {
 			return []string{v}

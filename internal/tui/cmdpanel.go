@@ -40,7 +40,7 @@ type CommandPanel struct {
 }
 
 // IsCommandTool reports the tools rendered with a CommandPanel.
-func IsCommandTool(name string) bool { return name == "run_terminal_command" }
+func IsCommandTool(name string) bool { return name == "shell" }
 
 // Start marks the moment the tool call was dispatched to the runner.
 func (p *CommandPanel) Start() {

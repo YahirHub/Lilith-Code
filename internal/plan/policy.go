@@ -15,9 +15,9 @@ func ToolVisible(mode Mode, name string, mutating bool) bool {
 		return name != "plan_question" && name != "plan_exit"
 	}
 	switch name {
-	case "plan_question", "plan_exit", "run_terminal_command":
+	case "question", "plan_exit", "shell":
 		return true
-	case "todo_write":
+	case "todowrite":
 		return false
 	}
 	return !mutating
@@ -30,7 +30,7 @@ func ValidateTool(mode Mode, name string, mutating bool, args map[string]any) er
 	if !ToolVisible(mode, name, mutating) {
 		return errors.New("Plan mode is read-only: tool is blocked until you switch back to Build with Tab")
 	}
-	if name == "run_terminal_command" {
+	if name == "shell" {
 		command, _ := args["command"].(string)
 		if !IsSafeCommand(command) {
 			return errors.New("Plan mode blocks this shell command because it is not in the read-only inspection allowlist")
