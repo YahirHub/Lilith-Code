@@ -22,3 +22,26 @@ func TestSupportsVision(t *testing.T) {
 		}
 	}
 }
+
+func TestSupportsVisionManualOverride(t *testing.T) {
+	// The user's case: a GGUF served by llama.cpp with an mmproj, under a
+	// path-like id no catalog knows. Without the flag it must stay false;
+	// with "vision": true in providers.json it must turn true.
+	const gguf = "/models/Qwen3.8-27B-Uncensored-IQ4_XS.gguf"
+	if SupportsVision(gguf) {
+		t.Fatalf("precondition: SupportsVision(%q) = true without override, want false", gguf)
+	}
+	SetVisionOverrides(map[string]bool{gguf: true})
+	defer SetVisionOverrides(nil)
+	if !SupportsVision(gguf) {
+		t.Errorf("SupportsVision(%q) = false with manual override, want true", gguf)
+	}
+	// A false entry must not disable catalog-detected vision.
+	SetVisionOverrides(map[string]bool{"claude-sonnet-4-6": false})
+	if !SupportsVision("claude-sonnet-4-6") {
+		t.Error("SupportsVision(claude-sonnet-4-6) = false, want true: vision:false must not override the catalog")
+	}
+	if SupportsVision(gguf) {
+		t.Errorf("SupportsVision(%q) = true after overrides were replaced, want false", gguf)
+	}
+}

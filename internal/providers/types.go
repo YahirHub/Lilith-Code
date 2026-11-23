@@ -7,6 +7,11 @@ type Model struct {
 	Name             string `json:"name,omitempty"`
 	MaxOutputTokens  int    `json:"maxOutputTokens,omitempty"`
 	MaxContextTokens int    `json:"maxContextTokens,omitempty"`
+	// Vision marks this model as accepting image input even when the model
+	// catalog does not know it (for example a local GGUF served by llama.cpp
+	// with an mmproj). Set it per model in providers.json: "vision": true.
+	// Absent/false keeps the catalog-based detection in models.SupportsVision.
+	Vision bool `json:"vision,omitempty"`
 }
 
 // AuthKind describes how the provider authenticates.

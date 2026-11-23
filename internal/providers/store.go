@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/lilith/li/internal/config"
+	modelcat "github.com/lilith/li/internal/models"
 )
 
 const FileName = "providers.json"
@@ -22,18 +23,35 @@ var (
 
 func Path(dir string) string { return filepath.Join(dir, FileName) }
 
+// syncVisionOverrides publishes the per-model "vision": true flags of cfg
+// into the models catalog, so models.SupportsVision honors them for models
+// no catalog knows (see models.SetVisionOverrides).
+func syncVisionOverrides(cfg Config) {
+	overrides := map[string]bool{}
+	for _, p := range cfg.Providers {
+		for _, m := range p.Models {
+			if m.Vision {
+				overrides[m.ID] = true
+			}
+		}
+	}
+	modelcat.SetVisionOverrides(overrides)
+}
+
 // Load reads providers.json (never returns error for missing file).
 func Load(dir string) (Config, error) {
 	cfg := Config{Version: CurrentVersion, Providers: []Provider{}}
 	data, err := os.ReadFile(Path(dir))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
+			syncVisionOverrides(cfg)
 			return cfg, nil
 		}
 		return cfg, err
 	}
 	var loaded Config
 	if err := json.Unmarshal(data, &loaded); err != nil {
+		syncVisionOverrides(cfg)
 		return cfg, nil // ignore corruption
 	}
 	if loaded.Version == 0 {
@@ -42,6 +60,7 @@ func Load(dir string) (Config, error) {
 	if loaded.Providers == nil {
 		loaded.Providers = []Provider{}
 	}
+	syncVisionOverrides(loaded)
 	return loaded, nil
 }
 
@@ -114,7 +133,11 @@ func Save(dir string, cfg Config) error {
 		return err
 	}
 	_ = os.Chmod(tmp, config.FileMode)
-	return os.Rename(tmp, Path(dir))
+	if err := os.Rename(tmp, Path(dir)); err != nil {
+		return err
+	}
+	syncVisionOverrides(cfg)
+	return nil
 }
 
 // NormalizeBaseURL trims trailing slashes / OpenAI-style suffixes.
