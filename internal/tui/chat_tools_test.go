@@ -318,3 +318,12 @@ func TestPreflightStreamingLegacyWriteCompleteContentStashes(t *testing.T) {
 		t.Fatalf("preflight stash must not write the file yet: %v", err)
 	}
 }
+
+func TestSystemPromptGuidesPortableShellAndStash(t *testing.T) {
+	prompt := systemPrompt([]string{"shell", "write", "confirm_write"}, "", "", "", "")
+	for _, want := range []string{"bash -lc", "exit 127", "test -f", "confirm_write", "STASHED"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("system prompt must contain %q:\n%s", want, prompt)
+		}
+	}
+}
