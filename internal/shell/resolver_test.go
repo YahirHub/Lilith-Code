@@ -179,3 +179,83 @@ func TestAvailableKindsAlwaysIncludesPortable(t *testing.T) {
 	}
 	t.Fatalf("portable shell missing from %v", got)
 }
+
+func TestHasPOSIXChainOperators(t *testing.T) {
+	tests := map[string]bool{
+		`cd C:/proj && ./bin/browser-ctl.exe run`: true,
+		`build || echo failed`:                    true,
+		`run && echo 'done'`:                      true,
+		`echo "a && b"`:                           false,
+		`echo 'a || b'`:                           false,
+		`echo "comillas \" && x"`:                 false,
+		`go test ./...`:                           false,
+		`foo 2>&1 | tee log`:                      false,
+		`a & b`:                                   false,
+		`echo uno; echo dos`:                      false,
+	}
+	for command, want := range tests {
+		if got := hasPOSIXChainOperators(command); got != want {
+			t.Errorf("hasPOSIXChainOperators(%q)=%v; want %v", command, got, want)
+		}
+	}
+}
+
+func TestChooseShellKindWindowsPOSIXChainRouting(t *testing.T) {
+	const cmd = `cd app && ./bin/browser-ctl.exe run`
+	// Sin bash instalado: la portable absorbe la sintaxis POSIX.
+	got, err := chooseShellKind("windows", "auto", cmd, shellAvailability{powershell: true, cmd: true, portable: true})
+	if err != nil || got != ShellPortable {
+		t.Fatalf("sin bash: shell=%q err=%v; want portable", got, err)
+	}
+	// Con bash instalado: una shell POSIX real tiene prioridad.
+	got, err = chooseShellKind("windows", "auto", cmd, shellAvailability{powershell: true, cmd: true, bash: true, portable: true})
+	if err != nil || got != ShellBash {
+		t.Fatalf("con bash: shell=%q err=%v; want bash", got, err)
+	}
+	// Sin PowerShell, cmd conserva su soporte nativo de &&.
+	got, err = chooseShellKind("windows", "auto", cmd, shellAvailability{cmd: true, portable: true})
+	if err != nil || got != ShellCmd {
+		t.Fatalf("sin powershell: shell=%q err=%v; want cmd", got, err)
+	}
+	// La sintaxis PowerShell detectada no se toca aunque traiga &&.
+	got, err = chooseShellKind("windows", "auto", `$env:FOO='x' && go build ./...`, shellAvailability{powershell: true, bash: true, portable: true})
+	if err != nil || got != ShellPowerShell {
+		t.Fatalf("powershell detectado: shell=%q err=%v; want powershell", got, err)
+	}
+	// Un comando neutro sigue yendo a PowerShell aunque la portable exista.
+	got, err = chooseShellKind("windows", "auto", "go test ./...", shellAvailability{powershell: true, cmd: true, portable: true})
+	if err != nil || got != ShellPowerShell {
+		t.Fatalf("neutro: shell=%q err=%v; want powershell", got, err)
+	}
+}
+
+func TestPowerShellChainErrorHint(t *testing.T) {
+	base := Result{ShellKind: ShellPowerShell, ExitCode: 1, Command: "cd app && ./tool.exe run"}
+	en := base
+	en.Stderr = "The token '&&' is not a valid statement separator in this version."
+	if hint := PowerShellChainErrorHint(en); !strings.Contains(hint, "portable") {
+		t.Fatalf("EN hint=%q; want portable guidance", hint)
+	}
+	es := base
+	es.Stderr = "El token '&&' no es un separador de instrucciones v\\u00e1lido en esta versi\\u00f3n. + CategoryInfo : ParserError"
+	if hint := PowerShellChainErrorHint(es); !strings.Contains(hint, "portable") {
+		t.Fatalf("ES hint=%q; want portable guidance", hint)
+	}
+	other := base
+	other.Stderr = "some unrelated failure"
+	if hint := PowerShellChainErrorHint(other); hint != "" {
+		t.Fatalf("unrelated failure hint=%q; want empty", hint)
+	}
+	okRes := base
+	okRes.ExitCode = 0
+	okRes.Stderr = en.Stderr
+	if hint := PowerShellChainErrorHint(okRes); hint != "" {
+		t.Fatalf("success hint=%q; want empty", hint)
+	}
+	portable := base
+	portable.ShellKind = ShellPortable
+	portable.Stderr = en.Stderr
+	if hint := PowerShellChainErrorHint(portable); hint != "" {
+		t.Fatalf("portable hint=%q; want empty", hint)
+	}
+}

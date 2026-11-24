@@ -101,6 +101,9 @@ func init() {
 			if res.Canceled {
 				b.WriteString("canceled: yes\n")
 			}
+			if hint := shell.PowerShellChainErrorHint(res); hint != "" {
+				b.WriteString(hint + "\n")
+			}
 			if s := strings.TrimSpace(res.Stdout); s != "" {
 				body, note := tailTruncate(s, "stdout")
 				fmt.Fprintf(&b, "stdout:\n%s\n", body)

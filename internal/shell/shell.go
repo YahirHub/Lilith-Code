@@ -222,6 +222,26 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	return res, nil
 }
 
+// PowerShellChainErrorHint returns an actionable correction when a Windows
+// PowerShell run died in the parser because the command used POSIX chain
+// operators. PowerShell 5.1 reports them as invalid statement separators
+// (the message is localized, so the known English and Spanish wordings plus
+// the ParserError marker are matched). It returns "" for any other result,
+// so callers can append it unconditionally.
+func PowerShellChainErrorHint(res Result) string {
+	if res.ShellKind != ShellPowerShell || res.ExitCode == 0 {
+		return ""
+	}
+	out := res.Stdout + "\n" + res.Stderr
+	separatorComplaint := strings.Contains(out, "is not a valid statement separator") ||
+		strings.Contains(out, "no es un separador de instrucciones v\u00e1lido") ||
+		strings.Contains(out, "ParserError")
+	if !separatorComplaint || !hasPOSIXChainOperators(res.Command) {
+		return ""
+	}
+	return "hint: Windows PowerShell 5.1 does not support the POSIX chain operators && and || (they are not valid statement separators there). Retry the same command with shell=\"portable\" — Lilith's embedded Bash — which supports POSIX syntax; do not repeat it in PowerShell."
+}
+
 func commandForShell(command, shellKind string) string {
 	if shellKind == ShellPowerShell {
 		// Windows PowerShell 5.1 inherits the legacy console code page when its

@@ -71,6 +71,46 @@ func detectCommandShell(command string) string {
 	}
 }
 
+// hasPOSIXChainOperators reports whether the command chains statements with
+// the POSIX operators && or || outside of any quoting. The scan is a small
+// conservative state machine: quoted text (single or double quotes, with
+// backslash/backtick escapes inside double quotes) never counts, a single &
+// (cmd call operator, 2>&1 redirections) never counts, and a single | is a
+// pipe in every supported shell so it never counts either. Windows
+// PowerShell 5.1 rejects && and || as statement separators, so an auto
+// request carrying them is POSIX-shaped even when no other POSIX marker
+// (assignments, $(), known verbs) is present.
+func hasPOSIXChainOperators(command string) bool {
+	var quote byte // 0, '\'' or '"'
+	for i := 0; i < len(command); i++ {
+		c := command[i]
+		switch quote {
+		case '\'':
+			if c == '\'' {
+				quote = 0
+			}
+		case '"':
+			if c == '\\' || c == '`' {
+				i++ // escaped character inside double quotes
+				continue
+			}
+			if c == '"' {
+				quote = 0
+			}
+		default:
+			switch c {
+			case '\'', '"':
+				quote = c
+			case '&', '|':
+				if i+1 < len(command) && command[i+1] == c {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func chooseShellKind(goos, requested, command string, available shellAvailability) (string, error) {
 	requested, err := normalizeRequestedShell(requested)
 	if err != nil {
@@ -119,6 +159,23 @@ func chooseShellKind(goos, requested, command string, available shellAvailabilit
 	}
 
 	if goos == "windows" {
+		// A command chaining with && or || cannot run in Windows PowerShell
+		// 5.1 (its parser rejects them as statement separators) and the model
+		// otherwise retries the same failure in a loop. Route it to a real
+		// POSIX shell when one is installed, else to the portable interpreter.
+		// Explicit shell requests and detected PowerShell syntax returned
+		// earlier and are unaffected; cmd keeps its own && support below.
+		if available.powershell && hasPOSIXChainOperators(command) {
+			if available.bash {
+				return ShellBash, nil
+			}
+			if available.sh {
+				return ShellSh, nil
+			}
+			if available.portable {
+				return ShellPortable, nil
+			}
+		}
 		if available.powershell {
 			return ShellPowerShell, nil
 		}
