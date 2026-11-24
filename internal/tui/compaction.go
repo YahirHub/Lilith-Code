@@ -70,7 +70,10 @@ func (m *ChatModel) compactionPlan(forceOlder bool) (compactctx.Plan, bool) {
 	}
 	plan.Head = cloneHistoryMessages(m.history[start:plan.CutIndex])
 	plan.Tail = cloneHistoryMessages(m.history[plan.CutIndex:])
-	plan.TokensBefore = compactctx.EstimateTokens(estimatedHistory)
+	// TokensBefore usa la regla de petición completa (la misma de la barra
+	// de estado y del disparador automático), no solo el historial: el
+	// aviso "contexto activo estimado X → Y" debe coincidir con la barra.
+	plan.TokensBefore = m.estimateActiveRequestTokens()
 	plan.TailTokens = compactctx.EstimateTokens(estimatedHistory[plan.CutIndex:])
 	return plan, true
 }
@@ -283,7 +286,10 @@ func (m *ChatModel) applyCompactionResult(v compactionResultMsg) uikit.Cmd {
 	// be compacted.
 	m.autoCompactionSkipHistoryLen = 0
 
-	tokensAfter := compactctx.EstimateTokens(m.history)
+	// Misma regla que TokensBefore y que la barra, calculada ya con el
+	// historial reemplazado: los mensajes archivados quedan fuera de
+	// m.history (viven en el registro de la sesión) y no cuentan.
+	tokensAfter := m.estimateActiveRequestTokens()
 	if m.sess != nil {
 		m.sess.Compactions = append(m.sess.Compactions, session.CompactionRecord{
 			ID:               fmt.Sprintf("compact-%d", time.Now().UnixNano()),

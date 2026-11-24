@@ -125,8 +125,16 @@ func TestCompactionPlanUsesWirePruningButKeepsExactArchivedMessages(t *testing.T
 	if !foundExact {
 		t.Fatal("the exact unpruned tool output must be available to the summary/archive")
 	}
-	if plan.TokensBefore >= compactctx.EstimateTokens(model.history) {
-		t.Fatalf("cut estimation should use the provider-facing pruned copy: plan=%d raw=%d", plan.TokensBefore, compactctx.EstimateTokens(model.history))
+	// TokensBefore ya no es la estimación de solo-historial: usa la regla de
+	// petición completa (la misma que la barra de estado), así que debe
+	// superar a la estimación del historial podado que elige el corte y
+	// coincidir exactamente con la estimación activa del modelo.
+	pruned := compactctx.EstimateTokens(compactHistoryForRequest(model.history))
+	if plan.TokensBefore <= pruned {
+		t.Fatalf("TokensBefore should use the full-request estimate: plan=%d pruned history=%d", plan.TokensBefore, pruned)
+	}
+	if plan.TokensBefore != model.estimateActiveRequestTokens() {
+		t.Fatalf("TokensBefore must match the status-bar estimate: plan=%d bar=%d", plan.TokensBefore, model.estimateActiveRequestTokens())
 	}
 }
 

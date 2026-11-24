@@ -4007,6 +4007,18 @@ func (m *ChatModel) runTurn() uikit.Cmd {
 	return uikit.Batch(batch...)
 }
 
+// estimateActiveRequestTokens estima los tokens de la próxima petición tal
+// como saldría por el cable: prompt de sistema, instrucciones, skills,
+// memoria, historial activo (con la poda de salidas viejas de
+// compactHistoryForRequest) y los esquemas JSON de las herramientas
+// activas. Es la ÚNICA regla de medición del contexto activo: la usan la
+// barra de estado y el antes/después de la compactación, para que ambos
+// números siempre coincidan.
+func (m *ChatModel) estimateActiveRequestTokens() int {
+	mode := m.effectiveAgentMode()
+	return compactctx.EstimateRequestTokens(m.prepareRequestMessages(mode), m.requestToolSchemas(mode))
+}
+
 // contextUsage devuelve los tokens estimados del turno actual y la ventana
 // máxima del modelo activo (resuelta contra el catálogo de modelos).
 func (m *ChatModel) contextUsage() (int, int) {
@@ -4027,9 +4039,7 @@ func (m *ChatModel) contextUsage() (int, int) {
 		m.contextCacheToolSig == toolSig {
 		return m.contextUsedCache, m.contextMaxCache
 	}
-	mode := m.effectiveAgentMode()
-	msgs := m.prepareRequestMessages(mode)
-	used := compactctx.EstimateRequestTokens(msgs, m.requestToolSchemas(mode))
+	used := m.estimateActiveRequestTokens()
 	maxCtx := 0
 	if provider := m.ctx.Providers.FindProvider(active.ProviderID); provider != nil {
 		maxCtx = provider.ContextWindow(active.ModelID)
