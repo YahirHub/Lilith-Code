@@ -128,6 +128,24 @@ func (r *Runtime) Tools() []Tool {
 
 func (r *Runtime) Schemas() []any { return r.SchemasForMode(false) }
 
+// SchemasForNames returns schemas only for the named (fully-qualified) MCP
+// tools. Deferred loading uses it so a session pays MCP schemas only for
+// the tools the model has activated through tool_search; an empty name set
+// intentionally means none.
+func (r *Runtime) SchemasForNames(names []string, readOnlyOnly bool) []any {
+	set := make(map[string]bool, len(names))
+	for _, name := range names {
+		set[name] = true
+	}
+	var selected []Tool
+	for _, t := range r.Tools() {
+		if set[t.FullName] {
+			selected = append(selected, t)
+		}
+	}
+	return schemasForTools(selected, nil, readOnlyOnly)
+}
+
 // SchemasForMode returns MCP tool schemas. When readOnlyOnly is true, only
 // tools whose MCP annotations explicitly advertise readOnlyHint are exposed.
 // This keeps Plan mode fail-closed for third-party tools.

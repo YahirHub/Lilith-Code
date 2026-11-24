@@ -321,7 +321,7 @@ func TestPreflightStreamingLegacyWriteCompleteContentStashes(t *testing.T) {
 
 func TestSystemPromptGuidesPortableShellAndStash(t *testing.T) {
 	prompt := systemPrompt([]string{"shell", "write", "confirm_write"}, "", "", "", "")
-	for _, want := range []string{"bash -lc", "exit 127", "test -f", "confirm_write", "STASHED"} {
+	for _, want := range []string{"bash -lc", "exit 127", "test -f", "confirm_write", "STASHED", "tool_search", "deferred", "On Windows, default to shell=\"portable\"", "statement separators"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("system prompt must contain %q:\n%s", want, prompt)
 		}

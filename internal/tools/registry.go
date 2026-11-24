@@ -2,10 +2,12 @@
 // tool set mirrors OpenCode's canonical tools (shell, read, edit, write,
 // patch, glob, grep, webfetch, websearch, question, todowrite, skill,
 // subagent) alongside Lilith's own tools (ssh_remote, gitzip, browser,
-// code_intel_*, goal_*, knowledge_*, memory_* and the MCP runtime). The full
-// set is always visible to the model — there is no lazy schema selection —
-// and every call passes through tool-input repair (repair.go) before it is
-// validated or executed.
+// code_intel_*, goal_*, knowledge_*, memory_* and the MCP runtime). Sessions
+// start with only the core tool schemas loaded; the rest are deferred and
+// activated on demand through the tool_search meta-tool (deferred.go), the
+// pattern Claude Code's Tool Search and the ThowiLabs MCP use. Every call
+// passes through tool-input repair (repair.go) before it is validated or
+// executed.
 package tools
 
 import (
@@ -94,6 +96,16 @@ type Env struct {
 	// DynamicTool executes schemas supplied outside the static registry (MCP).
 	// It is consulted only for unknown names, keeping built-in policy explicit.
 	DynamicTool func(ctx context.Context, name string, args map[string]any) (string, error)
+	// ActiveTools, when non-nil, is the session's activated tool set used to
+	// gate deferred tools: a registered deferred tool (or an MCP tool) that is
+	// not in the set is rejected with the corrective DeferredToolError so the
+	// model activates it through tool_search first. Core tools are never
+	// gated. Nil disables the gate (hosts that always load the full set).
+	ActiveTools map[string]bool
+	// DynamicIndex lists the dynamic (MCP) tools of this session for the
+	// deferred index and for tool_search matching/activation. Nil means the
+	// host exposes no dynamic tools.
+	DynamicIndex func() []IndexEntry
 }
 
 // Definition describes one callable tool.
@@ -211,6 +223,9 @@ func Execute(ctx context.Context, name string, args map[string]any, env Env) (ou
 	d, ok := registry[name]
 	if !ok {
 		if env.DynamicTool != nil && strings.HasPrefix(name, "mcp__") {
+			if env.ActiveTools != nil && !env.ActiveTools[name] {
+				return "", DeferredToolError(name)
+			}
 			if env.BeforeTool != nil {
 				updated, err := env.BeforeTool(ctx, name, args)
 				if err != nil {
@@ -234,6 +249,9 @@ func Execute(ctx context.Context, name string, args map[string]any, env Env) (ou
 	}
 	if !availableInEnv(name, d, env) {
 		return "", fmt.Errorf("tool unavailable: %s", name)
+	}
+	if env.ActiveTools != nil && IsDeferredTool(name) && !env.ActiveTools[name] {
+		return "", DeferredToolError(name)
 	}
 	// Tool-input repair runs for every call before hooks, policy validation
 	// and execution; a required parameter that is still missing or empty
@@ -269,10 +287,12 @@ func Execute(ctx context.Context, name string, args map[string]any, env Env) (ou
 }
 
 // -----------------------------------------------------------------------------
-// Tool selection: the full registered set is always visible (OpenCode-style).
-// There is no lazy schema selection and no tool_search meta-tool; per-tool
-// availability (Available hooks, ToolVisible policy) still filters what a
-// given runtime may call.
+// Tool selection. Select/SelectAvailable keep the historical contract (the
+// full registered set) for hosts that do not opt into deferred loading. The
+// chat and the subagent runtime instead start from InitialAvailable (core
+// set only, deferred.go) and grow the set additively through tool_search
+// materialization. Per-tool availability (Available hooks, ToolVisible
+// policy) filters what a given runtime may call in both worlds.
 // -----------------------------------------------------------------------------
 
 var directChatPattern = regexp.MustCompile(`(?i)^\s*(hola|hello|hi|hey|buenas( (dias|días|tardes|noches))?|gracias|thanks|thank you|ok(ay)?|vale|entendido|perfecto|listo|adios|adiós|bye)[!.?…\s]*$`)
@@ -282,9 +302,9 @@ func IsDirectChat(prompt string) bool {
 	return directChatPattern.MatchString(prompt)
 }
 
-// Select returns the active tool names for a prompt: the complete registered
-// set, always. The prompt argument is kept for signature compatibility with
-// the previous lazy selector.
+// Select returns the complete registered set. Deferred-aware hosts use
+// InitialAvailable instead; Select remains for callers that explicitly want
+// the full catalog.
 func Select(prompt string) []string {
 	return Names()
 }

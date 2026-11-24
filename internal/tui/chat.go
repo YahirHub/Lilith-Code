@@ -159,6 +159,10 @@ type ChatModel struct {
 	// de herramienta), separada del transcript que se dibuja en pantalla.
 	history     []openai.Message
 	activeTools []string
+	// activeMCPTools holds the fully-qualified MCP tool names the model has
+	// activated through tool_search this session. MCP schemas are only sent
+	// for these; the rest appear by name in the deferred-tools index.
+	activeMCPTools []string
 	// Los schemas que ya se materializaron se conservan por modo durante la
 	// sesión. Pi recomienda crecimiento aditivo para no romper el prefijo que
 	// los proveedores pueden reutilizar mediante prompt caching. Antes Lilith
@@ -1810,6 +1814,7 @@ func (m *ChatModel) Clear() {
 	m.history = nil
 	m.invalidateContextUsage()
 	m.activeTools = nil
+	m.activeMCPTools = nil
 	m.buildToolCache = nil
 	m.planToolCache = nil
 	m.pendingCall = nil
@@ -3173,6 +3178,12 @@ func (m *ChatModel) Update(msg uikit.Msg) (uikit.Model, uikit.Cmd) {
 		}
 		m.runningCalls = nil
 		if len(v.materialized) > 0 {
+			for _, name := range v.materialized {
+				if strings.HasPrefix(name, "mcp__") {
+					m.activeMCPTools = appendUniqueTool(m.activeMCPTools, name)
+				}
+			}
+			sort.Strings(m.activeMCPTools)
 			m.activeTools = m.rememberToolsForMode(m.turnAgentMode, append(m.activeTools, v.materialized...))
 			m.activeTools = tools.FilterAvailable(m.activeTools, m.toolEnv("", m.turnAgentMode))
 			m.invalidateContextUsage()
@@ -4921,7 +4932,8 @@ func systemPrompt(activeTools []string, skillsBlock, agentsBlock, todoBlock, mod
 	b.WriteString(base)
 	b.WriteString("\n\nTool-use guidelines:\n")
 	for _, rule := range []string{
-		"Use only tool names present in the schemas for this turn; the full tool set is always visible, so never guess a tool name that is not in the schemas.",
+		"Use only tool names present in the schemas for this turn, or listed in the deferred-tools index; never guess a tool name that appears in neither.",
+		"Tool schemas load lazily: beyond the core set, tools start deferred and only their names plus one-line summaries appear in the deferred-tools index. Before using a deferred tool, activate it with tool_search (pass its exact name, or a short query); activation lasts for the rest of the session and its schema then joins your tool set. Never call a deferred tool before activating it, and never guess its arguments.",
 		"When exact platform, tool, version, quoting or command syntax is uncertain, use local Knowledge tools before answering or executing; never replace missing evidence with a plausible guess. Knowledge supplies references, while Agent Skills remain separate workflows.",
 		"Never write partial files or placeholders such as `...`, `// rest of code`, `TODO: fill in`, or equivalent; changes must leave real files usable as-is.",
 		"For existing source files, prefer edit for precise replacements (path, oldString, newString — oldString must be the exact current text and non-empty) or patch for unified diffs on GPT-5-class models. Both validate against the current on-disk file; read when you need context or after a mismatch/ambiguity.",
@@ -4931,6 +4943,7 @@ func systemPrompt(activeTools []string, skillsBlock, agentsBlock, todoBlock, mod
 		"When todowrite is available, use it for work with three or more meaningful implementation steps and keep its snapshot synchronized with actual progress.",
 		"Use grep for repository text search; it has a bounded pure-Go fallback, so do not install ripgrep solely to inspect source. shell prefers the host shell and can fall back to its embedded portable interpreter for a bounded Bash/POSIX-compatible subset; unsupported shell syntax fails explicitly, and the portable shell is neither full Bash nor a Linux userland and does not replace external git, gh, go, npm, docker or make executables.",
 		"With shell=\"portable\" the command runs directly in Lilith's embedded Bash/POSIX interpreter: pass the command exactly as-is and never wrap it in `bash`, `sh` or `bash -lc` — there is no bash binary inside the portable shell, so wrapping fails with exit 127 (command not found).",
+		"On Windows, default to shell=\"portable\" (Lilith's embedded Bash) for shell commands: POSIX syntax (&&, ||, pipes, $(...)) only works there, because Windows PowerShell 5.1 rejects && and || as statement separators. Reserve powershell/cmd for inherently native PowerShell tasks, and never mix POSIX separators into a powershell or cmd command.",
 		"Do not probe paths with shell commands such as `test -f` or `ls` before writing; use read to inspect a path and the file tools (write, edit, patch) to create or change files.",
 		"If a tool result starts with STASHED and gives you a confirm-XXXX code, call confirm_write with that code to materialize the file; the content is already saved, so never send it again.",
 		"For frontend work, inspect the real UI before and after changes when a running app is available. For broad multi-page regression checks, delegate to the isolated frontend-browser-auditor agent when present so DOM snapshots, console and network noise stay out of the parent context.",

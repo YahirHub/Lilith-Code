@@ -256,6 +256,8 @@ func (m *ChatModel) toolEnvWithAgentEvents(root string, mode planstate.Mode, eve
 		}
 		return m.callMCP(ctx, mode, name, args)
 	}
+	env.ActiveTools = m.activeToolGate()
+	env.DynamicIndex = m.dynamicToolIndex
 	return env
 }
 
@@ -306,27 +308,33 @@ func (m *ChatModel) rememberToolsForMode(mode planstate.Mode, names []string) []
 
 func (m *ChatModel) selectToolsForPrompt(text string, mode planstate.Mode) []string {
 	env := m.toolEnv("", mode)
-	selected := tools.SelectAvailable(text, env)
-	if !tools.IsDirectChat(text) && env.MemoryDir != "" {
-		selected = appendUniqueTool(selected, "memory_read")
-		if mode != planstate.Plan {
-			selected = appendUniqueTool(selected, "memory_write")
-		}
+	// Deferred loading: a fresh session starts with only the core tool
+	// schemas. Everything else (code-intel, browser, ssh_remote, goals,
+	// memory, knowledge, MCP) starts deferred and joins additively through
+	// tool_search materialization; the per-mode caches below remember what
+	// has been activated so later turns keep it.
+	selected := tools.InitialAvailable(text, env)
+	if mode == planstate.Plan {
+		// plan_exit is the way out of Plan mode; it stays loaded there even
+		// though it is deferred everywhere else.
+		selected = appendUniqueTool(selected, "plan_exit")
 	}
 	if !tools.IsDirectChat(text) && m.skillsEnabled() {
 		selected = tools.WithSkillTools(selected, len(m.loadSkills()) > 0)
 	}
 	if !tools.IsDirectChat(text) && m.goals != nil {
+		// State-driven activation exception: while a durable goal exists, its
+		// status tools join the set directly — a goal continuation turn must
+		// be able to report progress without a discovery round-trip.
+		// create_goal is only offered again once the goal is complete;
+		// recreating an already-active objective was the source of a provider
+		// loop where create_goal appeared on every continuation.
 		if state := m.goals.Snapshot(); state != nil {
 			for _, name := range []string{"get_goal", "update_goal", "goal_complete"} {
 				if _, ok := tools.Get(name); ok {
 					selected = appendUniqueTool(selected, name)
 				}
 			}
-			// Recreating an already-active objective was the source of a provider
-			// loop where create_goal appeared on every continuation. Only expose it
-			// again after the previous goal is complete; /goal remains the explicit
-			// user-controlled way to replace an active objective.
 			if state.Status == ligoal.Complete {
 				if _, ok := tools.Get("create_goal"); ok {
 					selected = appendUniqueTool(selected, "create_goal")
@@ -334,7 +342,6 @@ func (m *ChatModel) selectToolsForPrompt(text string, mode planstate.Mode) []str
 			}
 		}
 	}
-
 	// A greeting before any real work should stay schema-free. Once a coding
 	// session has materialized tools, however, keep the set additive instead of
 	// replacing it on every prompt. This preserves a stable prompt/tool prefix

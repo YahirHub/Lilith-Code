@@ -23,7 +23,7 @@ func TestSelectReturnsFullSetAlways(t *testing.T) {
 
 func TestCatalogHasNoLegacyGenericTools(t *testing.T) {
 	joined := "," + strings.Join(Names(), ",") + ","
-	for _, gone := range []string{"str_replace", "read_files", "create_file", "write_file", "append_file", "apply_diff", "list_directory", "run_terminal_command", "code_search", "read_url", "web_search", "todo_write", "plan_question", "list_skills", "skill_read", "skill_search", "skill_files", "tool_search", "Agent"} {
+	for _, gone := range []string{"str_replace", "read_files", "create_file", "write_file", "append_file", "apply_diff", "list_directory", "run_terminal_command", "code_search", "read_url", "web_search", "todo_write", "plan_question", "list_skills", "skill_read", "skill_search", "skill_files", "Agent"} {
 		if strings.Contains(joined, ","+gone+",") {
 			t.Fatalf("legacy tool %s must not be registered: %v", gone, Names())
 		}

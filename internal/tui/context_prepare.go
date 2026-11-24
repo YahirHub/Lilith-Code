@@ -2,6 +2,7 @@ package tui
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 
 	planstate "github.com/lilith/li/internal/plan"
@@ -42,6 +43,9 @@ func (m *ChatModel) prepareRequestMessages(mode planstate.Mode) []openai.Message
 	if m.codeIntel != nil {
 		systemContent = appendCodeIntelSystemProfile(systemContent, m.codeIntel.PromptBlock())
 	}
+	if index := m.deferredToolsIndex(mode); index != "" {
+		systemContent += "\n\n" + index
+	}
 	msgs = append(msgs, openai.Message{Role: "system", Content: systemContent})
 	if projectInstructions := strings.TrimSpace(bundle.StaticPrompt()); projectInstructions != "" {
 		msgs = append(msgs, openai.Message{Role: "user", Content: projectInstructions})
@@ -54,6 +58,35 @@ func (m *ChatModel) prepareRequestMessages(mode planstate.Mode) []openai.Message
 	}
 	msgs = append(msgs, history...)
 	return msgs
+}
+
+// deferredToolsIndex renders the name+one-line index of the tools that
+// start deferred this session (built-ins plus MCP), so the model knows
+// they exist without paying their schemas. It deliberately builds a light
+// Env instead of calling toolEnv: toolEnv snapshots fork context by
+// calling prepareRequestMessages, which would recurse. The fields below
+// are exactly the ones the tools' Available hooks read.
+func (m *ChatModel) deferredToolsIndex(mode planstate.Mode) string {
+	root, _ := os.Getwd()
+	modelID := m.turnModel
+	if modelID == "" {
+		modelID = m.ctx.Providers.Active().ModelID
+	}
+	env := tools.Env{
+		Root:      root,
+		CodeIntel: m.codeIntel,
+		ConfigDir: m.ctx.ConfigDir,
+		ModelID:   modelID,
+		MemoryDir: m.mainMemoryDir(),
+		Plan:      m.plans,
+		Goal:      m.goals,
+		Knowledge: m.knowledge,
+		AgentMode: mode,
+		ToolVisible: func(name string, def tools.Definition) bool {
+			return !m.toolDeniedForTurn(name) && planstate.ToolVisible(mode, name, def.Mutating)
+		},
+	}
+	return tools.DeferredIndex(env, m.mcpIndexEntries(false))
 }
 
 func appendCodeIntelSystemProfile(systemContent, profile string) string {

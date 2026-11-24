@@ -528,6 +528,15 @@ func run(ctx context.Context, cfg Config, req tools.AgentRequest, taskLeaseHeld 
 	}
 	active = tools.FilterAvailable(active, env)
 	child.Tools = append([]string(nil), active...)
+	// A fresh child gets the deferred-tools index in its system prompt so it
+	// can discover and activate non-core tools with tool_search, exactly
+	// like the parent chat. Resumed children keep the prompt they were saved
+	// with, and forks inherit the parent's (which already carries it).
+	if !resumed && !req.Fork && len(child.Messages) > 0 && child.Messages[0].Role == "system" {
+		if index := tools.DeferredIndex(env, nil); index != "" {
+			child.Messages[0].Content += "\n\n" + index
+		}
+	}
 	if err := store.save(child); err != nil {
 		return tools.AgentResult{}, err
 	}
@@ -679,6 +688,7 @@ func run(ctx context.Context, cfg Config, req tools.AgentRequest, taskLeaseHeld 
 				}
 			}
 		}
+		env.ActiveTools = tools.ActiveSet(active)
 		toolMessages := executeToolCalls(ctx, cfg, child.ID, req, model, depth, calls, env)
 		child.Messages = append(child.Messages, toolMessages...)
 		active = tools.FilterAvailable(uniqueSorted(materialized), env)
@@ -1004,7 +1014,7 @@ func (p toolPolicy) initialTools(prompt string, env tools.Env) []string {
 		}
 		return uniqueSorted(names)
 	}
-	names := tools.SelectAvailable(prompt, env)
+	names := tools.InitialAvailable(prompt, env)
 	if len(env.Skills) > 0 {
 		names = tools.WithSkillTools(names, true)
 	}
@@ -1016,9 +1026,10 @@ func (p toolPolicy) initialTools(prompt string, env tools.Env) []string {
 	if env.RunAgent != nil && p.allowsName("subagent") {
 		names = append(names, "subagent")
 	}
-	// An inherited Claude agent has access to all tools, but Lilith keeps the
-	// rest of its registry lazy: tool_search can materialize any policy-allowed
-	// capability without bloating every child request.
+	// An inherited Claude agent starts with the core set; the rest of the
+	// registry stays deferred and tool_search can materialize any
+	// policy-allowed capability without bloating every child request. The
+	// loop's Materialize plumbing grows the child's set additively.
 	return uniqueSorted(names)
 }
 
@@ -1054,7 +1065,7 @@ func mapExternalTool(raw string) []string {
 	case "skill":
 		return []string{"skill"}
 	case "toolsearch", "tool_search":
-		return nil // no meta-tool: the full set is always visible
+		return []string{"tool_search"}
 	case "agent", "task":
 		return []string{"subagent"}
 	default:

@@ -13,6 +13,7 @@ import (
 	"github.com/lilith/li/internal/config"
 	"github.com/lilith/li/internal/mcp"
 	planstate "github.com/lilith/li/internal/plan"
+	"github.com/lilith/li/internal/tools"
 )
 
 type mcpReadyMsg struct {
@@ -89,11 +90,66 @@ func (m *ChatModel) connectMCP() uikit.Cmd {
 	}
 }
 
+// mcpSchemas returns schemas only for the MCP tools the model has already
+// activated through tool_search. At session start no MCP schema is sent at
+// all — only the tool names ride in the deferred-tools index — so MCP cost
+// grows with use instead of with the number of connected servers.
 func (m *ChatModel) mcpSchemas(mode planstate.Mode) []any {
+	if m == nil || m.mcpRuntime == nil || len(m.activeMCPTools) == 0 {
+		return nil
+	}
+	return m.mcpRuntime.SchemasForNames(m.activeMCPTools, mode == planstate.Plan)
+}
+
+// activeToolGate snapshots the execution gate for the tools package: the
+// tools active this turn plus the ones tool_search has materialized. It is
+// nil while no tool set exists (schema-free greeting turns stay ungated).
+func (m *ChatModel) activeToolGate() map[string]bool {
+	if len(m.activeTools) == 0 && len(m.activeMCPTools) == 0 {
+		return nil
+	}
+	names := append(append([]string(nil), m.activeTools...), m.activeMCPTools...)
+	return tools.ActiveSet(names)
+}
+
+// dynamicToolIndex exposes the session's MCP tools to tool_search (with
+// schemas, for activation results) — it is only invoked when tool_search
+// actually runs, never on the per-request path.
+func (m *ChatModel) dynamicToolIndex() []tools.IndexEntry {
+	return m.mcpIndexEntries(true)
+}
+
+// mcpIndexEntries builds name+one-line entries for every connected MCP
+// tool. With withSchema=false (the prompt index) no schema JSON is built.
+func (m *ChatModel) mcpIndexEntries(withSchema bool) []tools.IndexEntry {
 	if m == nil || m.mcpRuntime == nil {
 		return nil
 	}
-	return m.mcpRuntime.SchemasForMode(mode == planstate.Plan)
+	list := m.mcpRuntime.Tools()
+	out := make([]tools.IndexEntry, 0, len(list))
+	for _, t := range list {
+		entry := tools.IndexEntry{Name: t.FullName, Summary: mcpOneLine(t.Description)}
+		if withSchema {
+			schema := t.InputSchema
+			if schema == nil {
+				schema = map[string]any{"type": "object", "properties": map[string]any{}}
+			}
+			raw, err := json.Marshal(map[string]any{"type": "function", "function": map[string]any{"name": t.FullName, "description": t.Description, "parameters": schema}})
+			if err == nil {
+				entry.Schema = string(raw)
+			}
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+func mcpOneLine(description string) string {
+	text := strings.Join(strings.Fields(description), " ")
+	if len(text) > 110 {
+		text = strings.TrimSpace(text[:110]) + "…"
+	}
+	return text
 }
 
 func (m *ChatModel) callMCP(ctx context.Context, mode planstate.Mode, name string, args map[string]any) (string, error) {
