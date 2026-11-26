@@ -43,6 +43,9 @@ type vaultPayload struct {
 	CreatedAt string                   `json:"created_at"`
 	UpdatedAt string                   `json:"updated_at"`
 	Secrets   map[string]StoredSecrets `json:"secrets"`
+	// Web es la sección de credenciales web del módulo experimental
+	// webvault: mismo payload cifrado, misma contraseña maestra.
+	Web map[string]WebEntry `json:"web,omitempty"`
 }
 type vaultEnvelope struct {
 	Version int `json:"version"`
@@ -328,7 +331,7 @@ func (v *CredentialVault) createVault(ctx context.Context) error {
 	}
 	now := nowISO()
 	v.key, v.salt, v.N, v.R, v.P = key, salt, scryptN, scryptR, scryptP
-	v.payload = &vaultPayload{Version: payloadVersion, CreatedAt: now, UpdatedAt: now, Secrets: map[string]StoredSecrets{}}
+	v.payload = &vaultPayload{Version: payloadVersion, CreatedAt: now, UpdatedAt: now, Secrets: map[string]StoredSecrets{}, Web: map[string]WebEntry{}}
 	if err = v.writeUnlocked(); err != nil {
 		v.clear()
 		return err
@@ -395,6 +398,9 @@ func decryptVault(e vaultEnvelope, key []byte) (*vaultPayload, error) {
 	}
 	if p.Version != payloadVersion || p.Secrets == nil {
 		return nil, errors.New("contenido descifrado de bóveda no válido")
+	}
+	if p.Web == nil {
+		p.Web = map[string]WebEntry{}
 	}
 	return &p, nil
 }
