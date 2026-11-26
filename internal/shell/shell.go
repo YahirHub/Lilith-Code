@@ -47,13 +47,11 @@ type Request struct {
 	// when the portable shell is selected.
 	DisabledPortable []string
 	// SkillCommands es el registro de comandos aportados por las skills
-	// habilitadas. En la shell portable se consulta tras la caja Go; en las
-	// shelles nativas se materializa como shims en ShimsDir antepuestos al
-	// PATH. Nil = sin comandos de skill.
+	// habilitadas. En la shell portable se consulta tras la caja Go; en
+	// las shelles nativas la propia herramienta resuelve el primer token
+	// de la línea y lo reescribe por el argv absoluto del comando, sin
+	// shims ni tocar el PATH. Nil = sin comandos de skill.
 	SkillCommands *skills.Registry
-	// ShimsDir es el directorio persistente de shims para shelles nativas
-	// (p. ej. <ConfigDir>/shims). Vacío = no inyectar shims.
-	ShimsDir string
 }
 
 // Result is the structured outcome of a command.
@@ -175,11 +173,31 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		return res, nil
 	}
 
-	if req.BackgroundOnTimeout {
-		return runNativeDetachable(ctx, req, spec, command, dir)
+	// Comandos de skill en shelles nativas: resolución directa del
+	// primer token por la propia herramienta (ver skill_commands.go).
+	// La línea original se queda en command —es lo que muestran el
+	// resultado y el panel—; la reescrita sólo se ejecuta.
+	execCommand := command
+	var nativeSkillUses []SkillUse
+	if spec.Kind != ShellPortable && req.SkillCommands != nil {
+		rewritten, use, failMsg := resolveSkillCommandNative(command, spec.Kind, req.SkillCommands)
+		if failMsg != "" {
+			return Result{
+				Command: command, Shell: spec.Path, ShellKind: spec.Kind,
+				Dir: dir, ExitCode: 127, Stderr: failMsg,
+			}, nil
+		}
+		if use != nil {
+			execCommand = rewritten
+			nativeSkillUses = []SkillUse{*use}
+		}
 	}
 
-	executionCommand := commandForShell(command, spec.Kind)
+	if req.BackgroundOnTimeout {
+		return runNativeDetachable(ctx, req, spec, command, execCommand, nativeSkillUses, dir)
+	}
+
+	executionCommand := commandForShell(execCommand, spec.Kind)
 	args := append(append([]string{}, spec.Prefix...), executionCommand)
 	cmd := exec.CommandContext(runCtx, spec.Path, args...)
 	cmd.Dir = dir
@@ -193,13 +211,6 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	// Interactive cancellation is a hard stop. After killing the process tree, do not let stale
 	// inherited pipes keep the command goroutine around for seconds.
 	cmd.WaitDelay = 100 * time.Millisecond
-
-	// Comandos de skill en shelles nativas: shims antepuestos al PATH y un
-	// marcador donde cada shim anota su invocación (procedencia).
-	skillMarker, shimsDir := prepareSkillShims(req)
-	if shimsDir != "" {
-		cmd.Env = shimEnvForRun(os.Environ(), shimsDir, skillMarker)
-	}
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -216,15 +227,12 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		Dir:        dir,
 		Duration:   elapsed,
 		DurationMs: elapsed.Milliseconds(),
+		SkillUses:  nativeSkillUses,
 	}
 	res.Stdout, res.Truncated = clip(stdout.Bytes())
 	var truncErr bool
 	res.Stderr, truncErr = clip(stderr.Bytes())
 	res.Truncated = res.Truncated || truncErr
-	if skillMarker != "" {
-		res.SkillUses = readSkillMarker(skillMarker)
-		os.Remove(skillMarker)
-	}
 
 	if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 		res.TimedOut = true
@@ -294,43 +302,18 @@ func clip(b []byte) (string, bool) {
 	return string(b[:MaxOutputBytes]) + "\n… salida truncada …", true
 }
 
-// prepareSkillShims regenera el directorio de shims de los comandos de
-// skill (best-effort: un fallo aquí nunca debe romper la shell) y devuelve
-// la ruta del archivo marcador donde los shims anotarán sus invocaciones
-// junto con el directorio a anteponer al PATH. Devuelve cadenas vacías si
-// no hay nada que inyectar; el marcador puede faltar aunque haya shims (en
-// ese caso funcionan igual, sólo sin procedencia).
-func prepareSkillShims(req Request) (markerPath, shimsDir string) {
-	if req.SkillCommands == nil || req.SkillCommands.Empty() || strings.TrimSpace(req.ShimsDir) == "" {
-		return "", ""
-	}
-	if err := skills.EnsureShims(req.ShimsDir, req.SkillCommands); err != nil {
-		return "", ""
-	}
-	f, err := os.CreateTemp("", "lilith-skill-marker-*.log")
-	if err != nil {
-		return "", req.ShimsDir
-	}
-	_ = f.Close()
-	return f.Name(), req.ShimsDir
-}
-
 // runNativeDetachable runs a native-shell command with its output captured
 // to log files. If the foreground timeout expires before the command exits,
 // the process is NOT killed: it is detached (Background result with PID and
 // log paths) and keeps running after Run returns, OpenCode-style. Parent
 // context cancellation remains a hard stop and kills the process group.
-func runNativeDetachable(ctx context.Context, req Request, spec resolvedShell, command, dir string) (Result, error) {
-	executionCommand := commandForShell(command, spec.Kind)
+func runNativeDetachable(ctx context.Context, req Request, spec resolvedShell, displayCommand, execCommand string, skillUses []SkillUse, dir string) (Result, error) {
+	executionCommand := commandForShell(execCommand, spec.Kind)
 	args := append(append([]string{}, spec.Prefix...), executionCommand)
 	cmd := exec.Command(spec.Path, args...)
 	cmd.Dir = dir
 	cmd.Stdin = nil
 	configureProcessGroup(cmd)
-	skillMarker, shimsDir := prepareSkillShims(req)
-	if shimsDir != "" {
-		cmd.Env = shimEnvForRun(os.Environ(), shimsDir, skillMarker)
-	}
 
 	outFile, err := os.CreateTemp("", "lilith-shell-out-*.log")
 	if err != nil {
@@ -362,11 +345,12 @@ func runNativeDetachable(ctx context.Context, req Request, spec resolvedShell, c
 	}()
 
 	res := Result{
-		Command:   command,
+		Command:   displayCommand,
 		Shell:     spec.Path,
 		ShellKind: spec.Kind,
 		Dir:       dir,
 		ExitCode:  -1,
+		SkillUses: skillUses,
 	}
 	fillOutput := func() {
 		if data, rerr := os.ReadFile(outFile.Name()); rerr == nil {
@@ -381,10 +365,6 @@ func runNativeDetachable(ctx context.Context, req Request, spec resolvedShell, c
 	finish := func(werr error) (Result, error) {
 		res.Duration = time.Since(start)
 		res.DurationMs = res.Duration.Milliseconds()
-		if skillMarker != "" {
-			res.SkillUses = readSkillMarker(skillMarker)
-			os.Remove(skillMarker)
-		}
 		fillOutput()
 		os.Remove(outFile.Name())
 		os.Remove(errFile.Name())
@@ -415,10 +395,6 @@ func runNativeDetachable(ctx context.Context, req Request, spec resolvedShell, c
 		res.Canceled = true
 		res.Duration = time.Since(start)
 		res.DurationMs = res.Duration.Milliseconds()
-		if skillMarker != "" {
-			res.SkillUses = readSkillMarker(skillMarker)
-			os.Remove(skillMarker)
-		}
 		fillOutput()
 		os.Remove(outFile.Name())
 		os.Remove(errFile.Name())
@@ -433,11 +409,6 @@ func runNativeDetachable(ctx context.Context, req Request, spec resolvedShell, c
 		res.StderrPath = errFile.Name()
 		res.Duration = time.Since(start)
 		res.DurationMs = res.Duration.Milliseconds()
-		// El proceso sigue vivo y puede invocar más shims: se lee lo que el
-		// marcador lleve hasta ahora y el archivo se deja en su sitio.
-		if skillMarker != "" {
-			res.SkillUses = readSkillMarker(skillMarker)
-		}
 		fillOutput()
 		return res, nil
 	}

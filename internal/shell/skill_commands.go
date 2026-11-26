@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -248,62 +247,175 @@ func firstLookPath(names ...string) string {
 	return ""
 }
 
-// --- shims en shelles nativas: entorno y marcador de procedencia ---
+// --- shelles nativas: resolución directa del primer token ---
 
-// shimEnvForRun prepara el entorno de una shell nativa: antepone el
-// directorio de shims al PATH y, si markerPath no es vacío, lo publica en
-// LILITH_SHIM_MARKER para que cada shim anote su invocación.
-func shimEnvForRun(env []string, shimsDir, markerPath string) []string {
-	out := append([]string{}, env...)
-	pathIdx := -1
-	for i, kv := range out {
-		if key, _, ok := strings.Cut(kv, "="); ok && strings.EqualFold(key, "PATH") {
-			pathIdx = i
-			break
-		}
+// La herramienta gestiona las ejecuciones directas de comandos de skill
+// en TODAS las shelles, sin scripts de sistema: nada de shims generados
+// ni de PATH manipulado. En la shell portable la resolución es en proceso
+// (portableCommandFallbackRT). En las shelles nativas, Run reescribe el
+// primer token de la línea cuando es un comando de skill registrado,
+// sustituyéndolo por el argv absoluto y citado del binario (o del
+// intérprete con el script), con LILITH_SKILL_DIR/LILITH_SKILL_NAME
+// fijados para ese comando. El resto de la línea —argumentos con sus
+// comillas, pipes, redirecciones, encadenados— lo sigue parseando la
+// shell pedida, intacto, así que la semántica no cambia. La procedencia
+// no necesita ningún marcador: la propia herramienta sabe qué reescribió
+// y lo anota en Result.SkillUses.
+//
+// Límites deliberados: sólo se reescribe el PRIMER token de la línea y
+// sólo si es el nombre desnudo (o citado) del comando; una invocación en
+// mitad de la línea o por ruta explícita sigue siendo asunto de la
+// shell. Y `cwd: skill` del frontmatter sólo se honra al pie de la
+// letra en la shell portable: en una nativa el comando corre en el cwd
+// de la sesión.
+
+// splitFirstToken separa el primer token de una línea de comando (con su
+// posible citado) del resto, que se devuelve sin tocar —incluido el
+// separador que seguía al token— para poder reensamblar la línea.
+func splitFirstToken(command string) (token, rest string, ok bool) {
+	s := strings.TrimLeft(command, " \t")
+	if s == "" {
+		return "", "", false
 	}
-	if pathIdx >= 0 {
-		key, value, _ := strings.Cut(out[pathIdx], "=")
-		if value != "" {
-			out[pathIdx] = key + "=" + shimsDir + string(filepath.ListSeparator) + value
-		} else {
-			out[pathIdx] = key + "=" + shimsDir
+	if s[0] == '"' || s[0] == '\'' {
+		end := strings.IndexByte(s[1:], s[0])
+		if end < 0 {
+			return "", "", false
 		}
-	} else {
-		out = append(out, "PATH="+shimsDir)
+		return s[1 : 1+end], s[1+end+1:], true
 	}
-	if markerPath != "" {
-		replaced := false
-		for i, kv := range out {
-			if strings.HasPrefix(kv, skills.ShimMarkerEnv+"=") {
-				out[i] = skills.ShimMarkerEnv + "=" + markerPath
-				replaced = true
-				break
-			}
-		}
-		if !replaced {
-			out = append(out, skills.ShimMarkerEnv+"="+markerPath)
-		}
+	if idx := strings.IndexAny(s, " \t;|&"); idx >= 0 {
+		return s[:idx], s[idx:], true
 	}
-	return out
+	return s, "", true
 }
 
-// readSkillMarker lee el archivo de marcador que escriben los shims y
-// devuelve los usos deduplicados en orden de primera aparición.
-func readSkillMarker(path string) []SkillUse {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil
+// resolveSkillCommandNative resuelve el primer token de una línea para
+// una shell nativa. Devuelve:
+//   - rewritten y use: la línea reescrita y el uso a anotar.
+//   - failMsg: el token es un comando de skill conocido pero no
+//     ejecutable aquí (otra plataforma, skill deshabilitada, falta el
+//     intérprete): Run devuelve ese error explícito con exit 127 en vez
+//     de lanzar la shell.
+//   - todo vacío: el token no es un comando de skill; la línea sigue tal
+//     cual hacia la shell, que aplicará su PATH como siempre.
+func resolveSkillCommandNative(command, shellKind string, reg *skills.Registry) (rewritten string, use *SkillUse, failMsg string) {
+	if reg == nil {
+		return "", nil, ""
 	}
-	var out []SkillUse
-	seen := map[string]bool{}
-	for _, line := range strings.Split(string(data), "\n") {
-		name, skill, ok := strings.Cut(strings.TrimRight(line, "\r"), "\t")
-		if !ok || name == "" || seen[name] {
-			continue
+	token, rest, ok := splitFirstToken(command)
+	if !ok || token == "" || strings.ContainsAny(token, `/\=`) {
+		return "", nil, ""
+	}
+	// Los nombres del registro nunca contienen puntos (validCommandName),
+	// así que recortar un ".exe" final es seguro: el modelo puede
+	// escribir el nombre del binario con su extensión, como hace la
+	// shell portable.
+	name := strings.TrimSuffix(strings.ToLower(token), ".exe")
+	scmd, found := reg.Lookup(name)
+	if !found {
+		if reason := reg.UnavailableReason(name); reason != "" {
+			return "", nil, fmt.Sprintf("%s: %s", token, reason)
 		}
-		seen[name] = true
-		out = append(out, SkillUse{Name: name, Skill: skill})
+		if skill, disabled := reg.DisabledCommandSkill(name); disabled {
+			return "", nil, fmt.Sprintf("%s: comando de la skill %s, deshabilitada en /config (actívala para poder usarlo)", token, skill)
+		}
+		return "", nil, ""
 	}
-	return out
+	argv, errMsg := nativeSkillArgv(scmd, shellKind)
+	if errMsg != "" {
+		return "", nil, errMsg
+	}
+	return quoteNativeInvocation(argv, scmd, shellKind) + rest, &SkillUse{Name: scmd.Name, Skill: scmd.SkillName}, ""
+}
+
+// nativeSkillArgv construye el argv (sin los argumentos del usuario) con
+// el que una shell nativa ejecutaría el comando, o un mensaje de error
+// explícito si falta el intérprete necesario en esta máquina.
+func nativeSkillArgv(scmd skills.Command, shellKind string) ([]string, string) {
+	switch {
+	case len(scmd.Run) > 0:
+		return scmd.Run, ""
+	case scmd.Via == "python":
+		order := []string{"python3", "python"}
+		if runtime.GOOS == "windows" {
+			order = []string{"python", "python3"}
+		}
+		interp := firstLookPath(order...)
+		if interp == "" {
+			return nil, fmt.Sprintf("lilith: el comando '%s' (skill %s) necesita Python y no hay python3/python en PATH", scmd.Name, scmd.SkillName)
+		}
+		return []string{interp, scmd.Target}, ""
+	case scmd.Via == "sh":
+		if shellKind == ShellBash || shellKind == ShellSh {
+			return []string{"sh", scmd.Target}, ""
+		}
+		if bash := firstLookPath("bash"); bash != "" {
+			return []string{bash, scmd.Target}, ""
+		}
+		return nil, fmt.Sprintf("lilith: el comando '%s' (skill %s) es un script .sh y necesita bash en esta shell (o usa shell=portable)", scmd.Name, scmd.SkillName)
+	case scmd.Via == "powershell":
+		if runtime.GOOS != "windows" {
+			return nil, fmt.Sprintf("lilith: el comando '%s' (skill %s) es un script de PowerShell y sólo corre en Windows", scmd.Name, scmd.SkillName)
+		}
+		return []string{"powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scmd.Target}, ""
+	default:
+		return []string{scmd.Target}, ""
+	}
+}
+
+// quoteNativeInvocation renderiza el argv de un comando de skill como el
+// inicio de una línea de la shell indicada, fijando antes
+// LILITH_SKILL_DIR y LILITH_SKILL_NAME para ese comando: en POSIX como
+// prefijo de entorno de la propia invocación; en PowerShell y cmd como
+// asignaciones previas de la misma línea (la shell es un proceso de un
+// solo uso por comando, así que el ámbito efectivo es esta ejecución).
+func quoteNativeInvocation(argv []string, scmd skills.Command, shellKind string) string {
+	quoted := make([]string, len(argv))
+	switch shellKind {
+	case ShellPowerShell:
+		for i, tok := range argv {
+			quoted[i] = psQuote(tok)
+		}
+		return "$env:LILITH_SKILL_DIR=" + psQuoteSingle(scmd.SkillDir) +
+			"; $env:LILITH_SKILL_NAME=" + psQuoteSingle(scmd.SkillName) +
+			"; & " + strings.Join(quoted, " ")
+	case ShellCmd:
+		for i, tok := range argv {
+			quoted[i] = cmdQuoteTok(tok)
+		}
+		return `set "LILITH_SKILL_DIR=` + scmd.SkillDir + `"& set "LILITH_SKILL_NAME=` + scmd.SkillName + `"& ` + strings.Join(quoted, " ")
+	default: // bash, sh y cualquier otra POSIX
+		for i, tok := range argv {
+			quoted[i] = posixQuote(tok)
+		}
+		return "LILITH_SKILL_DIR=" + posixQuote(scmd.SkillDir) +
+			" LILITH_SKILL_NAME=" + posixQuote(scmd.SkillName) +
+			" " + strings.Join(quoted, " ")
+	}
+}
+
+// psQuote cita un token para PowerShell entre comillas dobles (escapa el
+// backtick, la comilla y el $, que dentro de "..." son especiales).
+func psQuote(s string) string {
+	r := strings.NewReplacer("`", "``", `"`, "`\"", "$", "`$")
+	return `"` + r.Replace(s) + `"`
+}
+
+// psQuoteSingle cita un valor para PowerShell entre comillas simples
+// (literales; la comilla simple interna se duplica).
+func psQuoteSingle(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
+// cmdQuoteTok cita un token para cmd.exe entre comillas dobles. cmd no
+// tiene escape para comillas internas; las rutas que genera Lilith no
+// las contienen.
+func cmdQuoteTok(s string) string {
+	return `"` + s + `"`
+}
+
+// posixQuote cita un token para sh/bash entre comillas simples.
+func posixQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

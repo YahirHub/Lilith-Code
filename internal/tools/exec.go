@@ -14,6 +14,7 @@ import (
 
 	"github.com/lilith/li/internal/config"
 	"github.com/lilith/li/internal/shell"
+	"github.com/lilith/li/internal/skills"
 	"github.com/lilith/li/internal/textsearch"
 	"github.com/lilith/li/internal/toolchain"
 )
@@ -78,9 +79,11 @@ func init() {
 			skillCommands := shell.NewSkillRegistry(env.Skills, func(name string) bool {
 				return !config.IsSkillEnabled(settings, name)
 			})
-			shimsDir := ""
+			// Limpieza de los shims que versiones anteriores generaban
+			// en <ConfigDir>/shims: la resolución ahora es directa en
+			// la herramienta y ese directorio ya no se usa.
 			if strings.TrimSpace(env.ConfigDir) != "" {
-				shimsDir = filepath.Join(env.ConfigDir, "shims")
+				skills.CleanupLegacyShims(filepath.Join(env.ConfigDir, "shims"))
 			}
 			res, err := shell.Run(ctx, shell.Request{
 				Command:             str(args, "command"),
@@ -90,7 +93,6 @@ func init() {
 				BackgroundOnTimeout: true,
 				DisabledPortable:    settings.DisabledPortableTools,
 				SkillCommands:       skillCommands,
-				ShimsDir:            shimsDir,
 			})
 			if err != nil {
 				return "", err

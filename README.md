@@ -195,9 +195,14 @@ mi-skill/
 ```
 
 - **Convención `bin/`**: cada ejecutable en `bin/` se expone por su nombre sin
-  extensión (en Windows, `nombre.exe` → `nombre`). Las variantes
-  `bin/<os>-<arch>/` tienen prioridad para la plataforma actual. Los nombres
-  usan minúsculas y guiones: `[a-z0-9]+(-[a-z0-9]+)*`.
+  extensión (en Windows, `nombre.exe` → `nombre`; si están ambos, manda el
+  `.exe`). Las variantes `bin/<os>-<arch>/` tienen prioridad para la
+  plataforma actual. Los nombres usan minúsculas y guiones:
+  `[a-z0-9]+(-[a-z0-9]+)*`. Si la carpeta de la skill se llama literalmente
+  `skill` (layout de repositorio: `<raíz>/skill/SKILL.md`), también se busca
+  el `bin/` de la carpeta padre, así el compilado puede vivir en `<raíz>/bin/`
+  junto al resto del proyecto; a igual nombre manda el de la carpeta del
+  `SKILL.md`.
 - **`scripts/` por extensión**: `.py` se ejecuta con el Python disponible,
   `.sh` con la shell portable de Lilith y `.ps1` con PowerShell (sólo
   Windows). Si el intérprete no existe, la invocación falla con un error
@@ -219,8 +224,10 @@ mi-skill/
   ```
 
   `bin:` y las rutas dentro de `run:` deben quedar dentro de la carpeta de la
-  skill. `cwd: skill` ejecuta con la carpeta de la skill como directorio de
-  trabajo; por defecto se usa el directorio de la sesión.
+  skill (o de su padre cuando aplica el layout `skill/`). `cwd: skill`
+  ejecuta con la carpeta de la skill como directorio de trabajo en la shell
+  portable; por defecto —y siempre en shelles nativas— se usa el directorio
+  de la sesión.
 - **Entorno**: el comando recibe `LILITH_SKILL_DIR` (carpeta de su skill) y
   `LILITH_SKILL_NAME`.
 - **Sin sombreado**: si el nombre ya resuelve a un builtin de la shell
@@ -232,9 +239,13 @@ mi-skill/
 - **Procedencia**: cuando un comando de skill se ejecuta, el resultado de la
   herramienta shell lo indica (`skill: <nombre>` en la línea de la shell y la
   línea `skill_commands:`), y el panel del comando lo muestra junto al tiempo.
-- En shelles nativas (PowerShell, CMD, bash del sistema) los comandos llegan
-  mediante shims generados en `~/.li/shims/`, antepuestos al PATH de los
-  procesos que lanza la herramienta shell.
+- En shelles nativas (PowerShell, CMD, bash del sistema) no hay archivos
+  generados ni PATH manipulado: la propia herramienta shell gestiona la
+  ejecución directa —si el primer token de la línea es un comando de skill,
+  lo reescribe por la ruta absoluta citada de su binario antes de entregar
+  la línea a la shell, y el resto (argumentos, pipes, redirecciones) lo
+  sigue parseando esa shell intacto. (Las versiones que generaban shims en
+  `~/.li/shims/` los retiran automáticamente al arrancar.)
 
 Ejemplo real: la skill de **browser-ctl** compila su CLI a `bin/browser-ctl`
 (y `bin/browser-ctl.exe` en Windows) y el agente lo invoca como
