@@ -26,6 +26,7 @@ func init() {
 			"Use action=profiles before profile_mode=existing. Attach to an existing personal profile only when the user explicitly wants it and the browser exposes a reusable CDP endpoint.",
 			"Cookie JSON must stay file-backed: pass cookie_path only; never read, echo, summarize or place cookie values in model-visible arguments or output.",
 			"Use fill_secret for passwords, tokens and other sensitive form values; never place secrets in type/fill arguments.",
+			"When the experimental web vault module is enabled in /config, use vault_sites to list domains with stored credentials and vault_fill with a domain to sign in: Lilith fills the login form locally and the credential values never reach you. If it reports the vault is locked or has no entry, relay that to the user instead of asking for the password in chat.",
 			"Inspect console and network errors before changing frontend code, and verify the result with a fresh delta snapshot.",
 			"For broad multi-page frontend regression audits, prefer delegating to the isolated frontend-browser-auditor agent when available; keep only actionable findings in the parent context.",
 			"After navigation or reload, call scripts again before search_source because CDP script IDs belong to the current document.",
@@ -46,6 +47,7 @@ func browserParameters() map[string]any {
 		"navigate", "back", "forward", "reload", "snapshot", "text", "html", "click", "type", "fill", "fill_secret",
 		"select", "key", "wait", "evaluate", "screenshot", "console", "network", "response_body",
 		"tabs", "new_tab", "switch_tab", "close_tab", "scripts", "search_source", "performance", "import_cookies",
+		"vault_sites", "vault_fill",
 	}
 	properties := map[string]any{
 		"action":            map[string]any{"type": "string", "enum": actions},
@@ -85,9 +87,10 @@ func browserParameters() map[string]any {
 		"verify":            map[string]any{"type": "boolean", "description": "For scripts, verify script_id-to-URL mappings against the SHA-256 hash of the current source. Defaults to true."},
 		"timeout_ms":        map[string]any{"type": "integer", "minimum": 0, "maximum": 120000},
 		"secret_label":      map[string]any{"type": "string", "description": "Human-readable account/site label shown only in the local secret prompt."},
+		"domain":            map[string]any{"type": "string", "description": "For vault_fill: domain whose stored web-vault credential applies, e.g. github.com. Defaults to the active tab host. Never pass usernames or passwords; the vault fills them locally."},
 	}
 	sessionActions := []string{
-		"status", "close", "navigate", "back", "forward", "reload", "snapshot", "text", "html", "click", "type", "fill", "fill_secret",
+		"status", "close", "navigate", "back", "forward", "reload", "snapshot", "text", "html", "click", "type", "fill", "fill_secret", "vault_fill",
 		"select", "key", "wait", "evaluate", "screenshot", "console", "network", "response_body", "tabs", "new_tab", "switch_tab", "close_tab",
 		"scripts", "search_source", "performance", "import_cookies",
 	}
@@ -121,7 +124,16 @@ func runBrowser(ctx context.Context, args map[string]any, env Env) (string, erro
 		return "", errors.New("action is required")
 	}
 	manager := libbrowser.GetManager(env.ConfigDir)
+	if action == "vault_sites" || action == "vault_fill" {
+		if !vaultModuleOn(env) {
+			return "", errVaultModuleOff(action)
+		}
+	}
 	switch action {
+	case "vault_sites":
+		return runBrowserVaultSites(ctx, env)
+	case "vault_fill":
+		return runBrowserVaultFill(ctx, args, env, manager)
 	case "discover":
 		candidates, err := libbrowser.Discover(ctx)
 		if err != nil {
@@ -251,28 +263,28 @@ func runBrowser(ctx context.Context, args map[string]any, env Env) (string, erro
 		if err := session.Navigate(ctx, str(args, "url")); err != nil {
 			return "", err
 		}
-		return browserActionSnapshot(ctx, session, action, args)
+		return browserActionSnapshot(ctx, session, action, args, env)
 	case "back":
 		if err := session.Back(ctx); err != nil {
 			return "", err
 		}
-		return browserActionSnapshot(ctx, session, action, args)
+		return browserActionSnapshot(ctx, session, action, args, env)
 	case "forward":
 		if err := session.Forward(ctx); err != nil {
 			return "", err
 		}
-		return browserActionSnapshot(ctx, session, action, args)
+		return browserActionSnapshot(ctx, session, action, args, env)
 	case "reload":
 		if err := session.Reload(ctx); err != nil {
 			return "", err
 		}
-		return browserActionSnapshot(ctx, session, action, args)
+		return browserActionSnapshot(ctx, session, action, args, env)
 	case "snapshot":
 		snapshot, err := session.Snapshot(ctx, boolArgOr(args, "delta", false), intArgOr(args, "max_text", 8000), intArgOr(args, "max_elements", 120))
 		if err != nil {
 			return "", err
 		}
-		return jsonOutput(map[string]any{"action": action, "snapshot": snapshot})
+		return jsonOutput(map[string]any{"action": action, "snapshot": redactBrowserSnapshot(env, snapshot)})
 	case "text":
 		sel, err := resolveSelector(false)
 		if err != nil {
@@ -282,7 +294,7 @@ func runBrowser(ctx context.Context, args map[string]any, env Env) (string, erro
 		if err != nil {
 			return "", err
 		}
-		return jsonOutput(map[string]any{"action": action, "text": text})
+		return jsonOutput(map[string]any{"action": action, "text": redactBrowserText(env, text)})
 	case "html":
 		sel, err := resolveSelector(false)
 		if err != nil {
@@ -292,7 +304,7 @@ func runBrowser(ctx context.Context, args map[string]any, env Env) (string, erro
 		if err != nil {
 			return "", err
 		}
-		return jsonOutput(map[string]any{"action": action, "html": html})
+		return jsonOutput(map[string]any{"action": action, "html": redactBrowserText(env, html)})
 	case "click":
 		sel, err := resolveSelector(true)
 		if err != nil {
@@ -301,7 +313,7 @@ func runBrowser(ctx context.Context, args map[string]any, env Env) (string, erro
 		if err := session.Click(ctx, sel); err != nil {
 			return "", err
 		}
-		return browserActionSnapshot(ctx, session, action, args)
+		return browserActionSnapshot(ctx, session, action, args, env)
 	case "type", "fill":
 		sel, err := resolveSelector(true)
 		if err != nil {
@@ -362,7 +374,7 @@ func runBrowser(ctx context.Context, args map[string]any, env Env) (string, erro
 		if err != nil {
 			return "", err
 		}
-		return jsonOutput(map[string]any{"action": action, "result": result})
+		return jsonOutput(map[string]any{"action": action, "result": redactBrowserText(env, result)})
 	case "screenshot":
 		sel, err := resolveSelector(false)
 		if err != nil {
@@ -398,7 +410,7 @@ func runBrowser(ctx context.Context, args map[string]any, env Env) (string, erro
 		if err != nil {
 			return "", err
 		}
-		return jsonOutput(map[string]any{"action": action, "body": body, "truncated": truncated})
+		return jsonOutput(map[string]any{"action": action, "body": redactBrowserText(env, body), "truncated": truncated})
 	case "import_cookies":
 		path := resolveBrowserImportPath(str(args, "cookie_path"), env.Root)
 		report, err := session.ImportCookies(ctx, path, str(args, "url"))
@@ -458,7 +470,7 @@ func runBrowser(ctx context.Context, args map[string]any, env Env) (string, erro
 	}
 }
 
-func browserActionSnapshot(ctx context.Context, session *libbrowser.Session, action string, args map[string]any) (string, error) {
+func browserActionSnapshot(ctx context.Context, session *libbrowser.Session, action string, args map[string]any, env Env) (string, error) {
 	// A small post-action snapshot saves a follow-up tool call while still keeping
 	// the payload bounded. Models can ask for a larger snapshot only when needed.
 	_ = session.Wait(ctx, "", 250*time.Millisecond)
@@ -466,7 +478,7 @@ func browserActionSnapshot(ctx context.Context, session *libbrowser.Session, act
 	if err != nil {
 		return jsonOutput(map[string]any{"ok": true, "action": action, "snapshot_error": err.Error()})
 	}
-	return jsonOutput(map[string]any{"ok": true, "action": action, "snapshot": snapshot})
+	return jsonOutput(map[string]any{"ok": true, "action": action, "snapshot": redactBrowserSnapshot(env, snapshot)})
 }
 
 func browserRecommendation(candidates []libbrowser.Candidate) map[string]any {
