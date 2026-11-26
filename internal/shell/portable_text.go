@@ -1422,6 +1422,9 @@ func xargsRunChild(ctx context.Context, hc portableHandlerContext, argv []string
 		Stdout: hc.Stdout,
 		Stderr: hc.Stderr,
 		Handler: func(hctx context.Context, cmd portablesh.Command) (bool, error) {
+			if hc.SkillRT != nil {
+				return portableCommandFallbackRT(hctx, cmd, hc.SkillRT)
+			}
 			return portableCommandFallbackDisabled(hctx, cmd, hc.Disabled)
 		},
 	})

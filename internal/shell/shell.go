@@ -14,6 +14,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/lilith/li/internal/skills"
 )
 
 // MaxOutputBytes caps each stream so a runaway command cannot exhaust memory.
@@ -44,6 +46,14 @@ type Request struct {
 	// resolution (a native executable in PATH still applies). Only used
 	// when the portable shell is selected.
 	DisabledPortable []string
+	// SkillCommands es el registro de comandos aportados por las skills
+	// habilitadas. En la shell portable se consulta tras la caja Go; en las
+	// shelles nativas se materializa como shims en ShimsDir antepuestos al
+	// PATH. Nil = sin comandos de skill.
+	SkillCommands *skills.Registry
+	// ShimsDir es el directorio persistente de shims para shelles nativas
+	// (p. ej. <ConfigDir>/shims). Vacío = no inyectar shims.
+	ShimsDir string
 }
 
 // Result is the structured outcome of a command.
@@ -66,6 +76,9 @@ type Result struct {
 	Duration      time.Duration `json:"-"`
 	DurationMs    int64         `json:"durationMs"`
 	Truncated     bool          `json:"truncated"`
+	// SkillUses lista los comandos de skill ejecutados en esta corrida, en
+	// orden de primera aparición: la procedencia visible del resultado.
+	SkillUses []SkillUse `json:"skillUses,omitempty"`
 }
 
 var nullRedirectPattern = regexp.MustCompile(`(?i)((?:&>>|&>|[0-9]*>>?)\s*)(?:'null'|"null"|null|/dev/null|nul|\$null)([ \t\r\n;|&)]|$)`)
@@ -130,7 +143,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		for _, name := range req.DisabledPortable {
 			disabled[strings.ToLower(strings.TrimSpace(name))] = true
 		}
-		stdout, stderr, exitCode, runErr := runPortable(runCtx, command, dir, disabled)
+		stdout, stderr, exitCode, skillUses, runErr := runPortable(runCtx, command, dir, disabled, req.SkillCommands)
 		elapsed := time.Since(start)
 		res := Result{
 			Command:    command,
@@ -140,6 +153,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 			ExitCode:   exitCode,
 			Duration:   elapsed,
 			DurationMs: elapsed.Milliseconds(),
+			SkillUses:  skillUses,
 		}
 		res.Stdout, res.Truncated = clip(stdout)
 		var truncErr bool
@@ -180,6 +194,13 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	// inherited pipes keep the command goroutine around for seconds.
 	cmd.WaitDelay = 100 * time.Millisecond
 
+	// Comandos de skill en shelles nativas: shims antepuestos al PATH y un
+	// marcador donde cada shim anota su invocación (procedencia).
+	skillMarker, shimsDir := prepareSkillShims(req)
+	if shimsDir != "" {
+		cmd.Env = shimEnvForRun(os.Environ(), shimsDir, skillMarker)
+	}
+
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -200,6 +221,10 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	var truncErr bool
 	res.Stderr, truncErr = clip(stderr.Bytes())
 	res.Truncated = res.Truncated || truncErr
+	if skillMarker != "" {
+		res.SkillUses = readSkillMarker(skillMarker)
+		os.Remove(skillMarker)
+	}
 
 	if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 		res.TimedOut = true
@@ -269,6 +294,27 @@ func clip(b []byte) (string, bool) {
 	return string(b[:MaxOutputBytes]) + "\n… salida truncada …", true
 }
 
+// prepareSkillShims regenera el directorio de shims de los comandos de
+// skill (best-effort: un fallo aquí nunca debe romper la shell) y devuelve
+// la ruta del archivo marcador donde los shims anotarán sus invocaciones
+// junto con el directorio a anteponer al PATH. Devuelve cadenas vacías si
+// no hay nada que inyectar; el marcador puede faltar aunque haya shims (en
+// ese caso funcionan igual, sólo sin procedencia).
+func prepareSkillShims(req Request) (markerPath, shimsDir string) {
+	if req.SkillCommands == nil || req.SkillCommands.Empty() || strings.TrimSpace(req.ShimsDir) == "" {
+		return "", ""
+	}
+	if err := skills.EnsureShims(req.ShimsDir, req.SkillCommands); err != nil {
+		return "", ""
+	}
+	f, err := os.CreateTemp("", "lilith-skill-marker-*.log")
+	if err != nil {
+		return "", req.ShimsDir
+	}
+	_ = f.Close()
+	return f.Name(), req.ShimsDir
+}
+
 // runNativeDetachable runs a native-shell command with its output captured
 // to log files. If the foreground timeout expires before the command exits,
 // the process is NOT killed: it is detached (Background result with PID and
@@ -281,6 +327,10 @@ func runNativeDetachable(ctx context.Context, req Request, spec resolvedShell, c
 	cmd.Dir = dir
 	cmd.Stdin = nil
 	configureProcessGroup(cmd)
+	skillMarker, shimsDir := prepareSkillShims(req)
+	if shimsDir != "" {
+		cmd.Env = shimEnvForRun(os.Environ(), shimsDir, skillMarker)
+	}
 
 	outFile, err := os.CreateTemp("", "lilith-shell-out-*.log")
 	if err != nil {
@@ -331,6 +381,10 @@ func runNativeDetachable(ctx context.Context, req Request, spec resolvedShell, c
 	finish := func(werr error) (Result, error) {
 		res.Duration = time.Since(start)
 		res.DurationMs = res.Duration.Milliseconds()
+		if skillMarker != "" {
+			res.SkillUses = readSkillMarker(skillMarker)
+			os.Remove(skillMarker)
+		}
 		fillOutput()
 		os.Remove(outFile.Name())
 		os.Remove(errFile.Name())
@@ -361,6 +415,10 @@ func runNativeDetachable(ctx context.Context, req Request, spec resolvedShell, c
 		res.Canceled = true
 		res.Duration = time.Since(start)
 		res.DurationMs = res.Duration.Milliseconds()
+		if skillMarker != "" {
+			res.SkillUses = readSkillMarker(skillMarker)
+			os.Remove(skillMarker)
+		}
 		fillOutput()
 		os.Remove(outFile.Name())
 		os.Remove(errFile.Name())
@@ -375,6 +433,11 @@ func runNativeDetachable(ctx context.Context, req Request, spec resolvedShell, c
 		res.StderrPath = errFile.Name()
 		res.Duration = time.Since(start)
 		res.DurationMs = res.Duration.Milliseconds()
+		// El proceso sigue vivo y puede invocar más shims: se lee lo que el
+		// marcador lleve hasta ahora y el archivo se deja en su sitio.
+		if skillMarker != "" {
+			res.SkillUses = readSkillMarker(skillMarker)
+		}
 		fillOutput()
 		return res, nil
 	}

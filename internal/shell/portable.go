@@ -18,6 +18,7 @@ import (
 	"time"
 
 	portablesh "github.com/YahirHub/go-portable-shell"
+	"github.com/lilith/li/internal/skills"
 	"github.com/lilith/li/internal/textsearch"
 )
 
@@ -51,45 +52,44 @@ func (b *lockedBuffer) Bytes() []byte {
 	return []byte(b.b.String())
 }
 
-func runPortable(ctx context.Context, command, dir string, disabled map[string]bool) (stdout, stderr []byte, exitCode int, err error) {
+func runPortable(ctx context.Context, command, dir string, disabled map[string]bool, registry *skills.Registry) (stdout, stderr []byte, exitCode int, used []SkillUse, err error) {
 	absDir, err := filepath.Abs(dir)
 	if err != nil {
-		return nil, nil, 1, err
+		return nil, nil, 1, nil, err
 	}
 	var outBuf, errBuf lockedBuffer
+	rt := &portableRuntime{disabled: disabled, registry: registry, used: &used}
 	runner, err := portablesh.New(portablesh.Config{
-		Dir:    absDir,
-		Env:    os.Environ(),
-		Stdin:  strings.NewReader(""),
-		Stdout: &outBuf,
-		Stderr: &errBuf,
-		Handler: func(hctx context.Context, cmd portablesh.Command) (bool, error) {
-			return portableCommandFallbackDisabled(hctx, cmd, disabled)
-		},
+		Dir:     absDir,
+		Env:     os.Environ(),
+		Stdin:   strings.NewReader(""),
+		Stdout:  &outBuf,
+		Stderr:  &errBuf,
+		Handler: rt.handler,
 	})
 	if err != nil {
-		return nil, nil, 1, err
+		return nil, nil, 1, nil, err
 	}
 	runErr := runner.Run(ctx, command)
 	stdout, stderr = outBuf.Bytes(), errBuf.Bytes()
 	if runErr == nil {
-		return stdout, stderr, 0, nil
+		return stdout, stderr, 0, used, nil
 	}
 	if ctx.Err() != nil {
-		return stdout, stderr, -1, nil
+		return stdout, stderr, -1, used, nil
 	}
 	var syntaxErr *portablesh.SyntaxError
 	if errors.As(runErr, &syntaxErr) {
-		return stdout, stderr, 2, fmt.Errorf("portable shell syntax error: %w", runErr)
+		return stdout, stderr, 2, used, fmt.Errorf("portable shell syntax error: %w", runErr)
 	}
 	var unsupportedErr *portablesh.UnsupportedFeatureError
 	if errors.As(runErr, &unsupportedErr) {
-		return stdout, stderr, 2, fmt.Errorf("portable shell unsupported feature: %w", runErr)
+		return stdout, stderr, 2, used, fmt.Errorf("portable shell unsupported feature: %w", runErr)
 	}
 	if status, ok := portablesh.Status(runErr); ok {
-		return stdout, stderr, status, nil
+		return stdout, stderr, status, used, nil
 	}
-	return stdout, stderr, 1, runErr
+	return stdout, stderr, 1, used, runErr
 }
 
 func portableCommandFallback(ctx context.Context, command portablesh.Command) (bool, error) {
@@ -97,14 +97,25 @@ func portableCommandFallback(ctx context.Context, command portablesh.Command) (b
 }
 
 func portableCommandFallbackDisabled(ctx context.Context, command portablesh.Command, disabled map[string]bool) (bool, error) {
+	return portableCommandFallbackRT(ctx, command, &portableRuntime{disabled: disabled})
+}
+
+// portableCommandFallbackRT resuelve los comandos que no son builtins del
+// intérprete, en este orden: ejecutable nativo en PATH, caja de herramientas
+// Go, comandos de skill y, si nadie reclama el nombre, error explícito. Los
+// comandos de skill van últimos a propósito: el sistema siempre gana (la
+// misma política que aplica BuildCommandRegistry al indexarlos).
+func portableCommandFallbackRT(ctx context.Context, command portablesh.Command, rt *portableRuntime) (bool, error) {
 	args := command.Args
-	if len(args) == 0 || strings.ContainsAny(args[0], `/\\`) {
+	if len(args) == 0 || strings.ContainsAny(args[0], `/\`) {
 		return false, nil
 	}
+	disabled := rt.disabledMap()
 	hc := portableHandlerContext{
 		Dir: command.Dir, Env: command.Env,
 		Stdin: command.Stdin, Stdout: command.Stdout, Stderr: command.Stderr,
 		Disabled: disabled,
+		SkillRT:  rt,
 	}
 	name := strings.ToLower(filepath.Base(args[0]))
 	name = strings.TrimSuffix(name, ".exe")
@@ -124,6 +135,15 @@ func portableCommandFallbackDisabled(ctx context.Context, command portablesh.Com
 		return true, portablesh.ExitStatus(127)
 	}
 	if !ok {
+		if registry := rt.registryOf(); registry != nil {
+			if scmd, found := registry.Lookup(name); found {
+				return true, runSkillCommandPortable(ctx, hc, scmd, args[1:], rt)
+			}
+			if reason := registry.UnavailableReason(name); reason != "" {
+				fmt.Fprintf(hc.Stderr, "%s: %s\n", args[0], reason)
+				return true, portablesh.ExitStatus(127)
+			}
+		}
 		fmt.Fprintf(hc.Stderr, "%s: command not found (portable shell only replaces shell syntax and a curated Go toolbox; install the executable or use a Lilith tool)\n", args[0])
 		return true, portablesh.ExitStatus(127)
 	}
@@ -141,6 +161,9 @@ type portableHandlerContext struct {
 	// command never runs its Go handler; a native executable in PATH still
 	// wins, exactly as if the handler did not exist.
 	Disabled map[string]bool
+	// SkillRT lleva el runtime de comandos de skill de la corrida (registro
+	// y usos) a los intérpretes anidados, como los hijos de xargs.
+	SkillRT *portableRuntime
 }
 
 type portableCommand func(context.Context, portableHandlerContext, []string) error

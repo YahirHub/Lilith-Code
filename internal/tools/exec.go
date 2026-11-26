@@ -72,6 +72,16 @@ func init() {
 				dir = full
 			}
 			settings, _ := config.Load(env.ConfigDir)
+			// Comandos de skill: el registro se construye por invocación a
+			// partir del catálogo de skills que la TUI ya filtró; aquí se
+			// aplica además el interruptor por skill de /config.
+			skillCommands := shell.NewSkillRegistry(env.Skills, func(name string) bool {
+				return !config.IsSkillEnabled(settings, name)
+			})
+			shimsDir := ""
+			if strings.TrimSpace(env.ConfigDir) != "" {
+				shimsDir = filepath.Join(env.ConfigDir, "shims")
+			}
 			res, err := shell.Run(ctx, shell.Request{
 				Command:             str(args, "command"),
 				Dir:                 dir,
@@ -79,13 +89,30 @@ func init() {
 				Shell:               str(args, "shell"),
 				BackgroundOnTimeout: true,
 				DisabledPortable:    settings.DisabledPortableTools,
+				SkillCommands:       skillCommands,
+				ShimsDir:            shimsDir,
 			})
 			if err != nil {
 				return "", err
 			}
 			var b strings.Builder
-			fmt.Fprintf(&b, "shell: %s (%s)\n", res.ShellKind, res.Shell)
+			shellLine := fmt.Sprintf("shell: %s (%s)", res.ShellKind, res.Shell)
+			if len(res.SkillUses) > 0 {
+				names := make([]string, 0, len(res.SkillUses))
+				for _, use := range res.SkillUses {
+					names = append(names, use.Name)
+				}
+				shellLine += " · skill: " + strings.Join(names, ", ")
+			}
+			b.WriteString(shellLine + "\n")
 			fmt.Fprintf(&b, "exit_code: %d\n", res.ExitCode)
+			if len(res.SkillUses) > 0 {
+				parts := make([]string, 0, len(res.SkillUses))
+				for _, use := range res.SkillUses {
+					parts = append(parts, fmt.Sprintf("%s (skill: %s)", use.Name, use.Skill))
+				}
+				fmt.Fprintf(&b, "skill_commands: %s\n", strings.Join(parts, ", "))
+			}
 			if res.Background {
 				fmt.Fprintf(&b, "background: yes (pid %d)\n", res.BackgroundPID)
 				b.WriteString("note: the command exceeded its foreground timeout and continues running in the background instead of being killed. Its output keeps appending to the log files below; inspect them with read.\n")
