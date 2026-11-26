@@ -32,6 +32,12 @@ type Settings struct {
 	// habilitada por defecto, incluidas las nuevas skills embebidas de una versión
 	// posterior.
 	DisabledSkills []string `json:"disabledSkills,omitempty"`
+	// WebVaultEnabled activa el módulo experimental de bóveda web: las
+	// credenciales de sitios web viven en la misma bóveda cifrada que SSH
+	// y el navegador integrado o las skills pueden rellenar inicios de
+	// sesión sin que el modelo vea el usuario ni la contraseña. Off por
+	// defecto: sólo se activa desde /config (sección Seguridad).
+	WebVaultEnabled bool `json:"webVaultEnabled,omitempty"`
 	// DisabledPortableTools desactiva comandos individuales de la caja de
 	// herramientas Go de la shell portable (sed, awk, jq, curl, ...). Los
 	// nombres se normalizan a minúsculas y cualquier comando no listado queda

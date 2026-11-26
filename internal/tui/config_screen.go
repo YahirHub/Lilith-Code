@@ -137,6 +137,8 @@ func (c *ConfigScreen) Update(msg uikit.Msg) (uikit.Model, uikit.Cmd) {
 			return c.openSSHSecurity()
 		case "protect-env":
 			return c.toggleSetting("protect-env")
+		case "web-vault":
+			return c.toggleSetting("web-vault")
 		case "back":
 			return c, switchToChat()
 		}
@@ -212,7 +214,7 @@ func (c *ConfigScreen) Update(msg uikit.Msg) (uikit.Model, uikit.Cmd) {
 				if c.section == configSectionGeneral {
 					return c.toggleSetting(c.focus)
 				}
-			case "trusted-project", "protect-env":
+			case "trusted-project", "protect-env", "web-vault":
 				if c.section == configSectionSecurity {
 					return c.toggleSetting(c.focus)
 				}
@@ -284,7 +286,7 @@ func (c *ConfigScreen) moveFocus(delta int) {
 	} else if c.section == configSectionSkills {
 		order = c.skillFocusOrder()
 	} else if c.section == configSectionSecurity {
-		order = []string{"ssh-remote", "protect-env", "trusted-project", "back"}
+		order = []string{"ssh-remote", "protect-env", "web-vault", "trusted-project", "back"}
 	} else if c.section == configSectionShell {
 		order = c.portableToolFocusOrder()
 	}
@@ -428,6 +430,8 @@ func (c *ConfigScreen) fullLayout() (string, []settingsHit) {
 		canvas.block(c.navigationFocusCard(w, "ssh-remote", "SSH Remoto", "Configura cuándo Lilith debe pedir aprobación para conexiones, lecturas, comandos, cambios, eliminaciones y credenciales.", sshApprovalModeLabel(c.settings.SSHRemote.Mode)))
 		canvas.blank()
 		canvas.block(c.toggleFocusCard(w, "protect-env", "Proteger archivos .env", "GitZip no pide confirmación para usarse; sólo solicita una aprobación independiente si se intenta incluir un .env real.", c.settings.ProtectEnvFiles))
+		canvas.blank()
+		canvas.block(c.toggleFocusCard(w, "web-vault", "Bóveda web (experimental)", "Credenciales de sitios web en la misma bóveda cifrada que SSH: el navegador integrado y las skills pueden rellenar inicios de sesión sin que el modelo vea el usuario ni la contraseña. La captura la teclea el usuario en el prompt seguro, bajo demanda.", c.settings.WebVaultEnabled))
 		canvas.blank()
 		canvas.block(c.toggleFocusCard(w, "trusted-project", "Proyecto confiable", "Autoriza hooks y configuración ejecutable de .claude para este proyecto. Desactívalo si no confías en el repositorio.", trusted))
 		canvas.blank()
@@ -616,6 +620,8 @@ func (c *ConfigScreen) toggleSetting(id string) (uikit.Model, uikit.Cmd) {
 		config.SetProjectTrusted(&c.settings, currentProject(), !config.IsProjectTrusted(c.settings, currentProject()))
 	case "protect-env":
 		c.settings.ProtectEnvFiles = !c.settings.ProtectEnvFiles
+	case "web-vault":
+		c.settings.WebVaultEnabled = !c.settings.WebVaultEnabled
 	default:
 		return c, nil
 	}

@@ -390,3 +390,32 @@ func TestConfigShellSectionTogglesPortableTool(t *testing.T) {
 		t.Fatalf("unexpected portable tool focus order: %v", order)
 	}
 }
+
+func TestConfigSecuritySectionTogglesWebVault(t *testing.T) {
+	ctx := testConfigContext(t)
+	m := &ConfigScreen{
+		ctx:      ctx,
+		settings: config.Defaults(),
+		section:  configSectionSecurity,
+		focus:    configSectionNavFocus,
+		search:   newSearchConfigState(ctx),
+	}
+	view := stripANSI(m.View())
+	for _, want := range []string{"Seguridad", "Bóveda web (experimental)", "[OFF]"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("security section missing %q:\n%s", want, view)
+		}
+	}
+	next, _ := m.toggleSetting("web-vault")
+	m = next.(*ConfigScreen)
+	if !m.settings.WebVaultEnabled {
+		t.Fatal("web vault preference was not enabled")
+	}
+	persisted, err := config.Load(ctx.ConfigDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !persisted.WebVaultEnabled {
+		t.Fatal("web vault preference was not persisted")
+	}
+}
