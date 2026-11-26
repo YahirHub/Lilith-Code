@@ -52,13 +52,13 @@ func (b *lockedBuffer) Bytes() []byte {
 	return []byte(b.b.String())
 }
 
-func runPortable(ctx context.Context, command, dir string, disabled map[string]bool, registry *skills.Registry) (stdout, stderr []byte, exitCode int, used []SkillUse, err error) {
+func runPortable(ctx context.Context, command, dir string, disabled map[string]bool, registry *skills.Registry, stdinFn SkillStdinFunc) (stdout, stderr []byte, exitCode int, used []SkillUse, err error) {
 	absDir, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, nil, 1, nil, err
 	}
 	var outBuf, errBuf lockedBuffer
-	rt := &portableRuntime{disabled: disabled, registry: registry, used: &used}
+	rt := &portableRuntime{disabled: disabled, registry: registry, used: &used, stdinFn: stdinFn}
 	runner, err := portablesh.New(portablesh.Config{
 		Dir:     absDir,
 		Env:     os.Environ(),

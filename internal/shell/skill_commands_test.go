@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -225,5 +226,123 @@ func TestNewSkillRegistryReservedNamesWin(t *testing.T) {
 	}
 	if len(reg.Conflicts) != 2 {
 		t.Fatalf("conflicts=%+v", reg.Conflicts)
+	}
+}
+
+// --- Consumo de la bóveda web desde comandos de skill (stdin) ---
+
+// vaultSkillFixture crea una skill con un comando marcado `vault: true`
+// cuyo binario informa sólo de si la stdin trae el payload esperado: el
+// contenido jamás se ecoa, igual que haría un consumidor real.
+func vaultSkillFixture(t *testing.T) skills.Skill {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "vaultdemo")
+	if err := os.MkdirAll(filepath.Join(dir, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	md := "---\nname: vaultdemo\ndescription: fixture de bóveda\ncommands:\n  - name: vaultdemo\n    bin: bin/vaultdemo\n    vault: true\n---\n# vaultdemo\n"
+	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(md), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\n" +
+		"p=$(cat)\n" +
+		"case \"$p\" in\n" +
+		"  *'\"username\":\"vault-user-7f3\"'*'\"password\":\"vault-pass-9z!\"'*) echo payload-ok ;;\n" +
+		"  *) echo payload-missing ;;\n" +
+		"esac\n" +
+		"echo \"args: $*\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "bin", "vaultdemo"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return skills.Skill{Name: "vaultdemo", Description: "fixture", FilePath: filepath.Join(dir, "SKILL.md"), BaseDir: dir, Source: "user"}
+}
+
+func vaultTestProvider(_ context.Context, _ skills.Command, args []string) ([]byte, bool, error) {
+	if len(args) == 2 && args[0] == "fill-login" {
+		return []byte(`{"username":"vault-user-7f3","password":"vault-pass-9z!"}`), true, nil
+	}
+	return nil, false, nil
+}
+
+func assertNoSkillVaultLeak(t *testing.T, res Result) {
+	t.Helper()
+	combined := res.Stdout + "\n" + res.Stderr + "\n" + res.Command
+	if strings.Contains(combined, "vault-user-7f3") || strings.Contains(combined, "vault-pass-9z!") {
+		t.Fatalf("el resultado filtró el payload: %+v", res)
+	}
+}
+
+func TestSkillVaultFillLoginPortable(t *testing.T) {
+	sk := vaultSkillFixture(t)
+	reg := NewSkillRegistry([]skills.Skill{sk}, nil)
+	cmd, ok := reg.Lookup("vaultdemo")
+	if !ok || !cmd.Vault {
+		t.Fatalf("el comando debió indexarse marcado vault: %+v ok=%v", cmd, ok)
+	}
+	res, err := Run(context.Background(), Request{
+		Command: "vaultdemo fill-login example.com", Dir: t.TempDir(), Shell: "portable",
+		SkillCommands: reg, SkillStdin: vaultTestProvider,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ExitCode != 0 || !strings.Contains(res.Stdout, "payload-ok") {
+		t.Fatalf("exit=%d stdout=%q stderr=%q", res.ExitCode, res.Stdout, res.Stderr)
+	}
+	assertNoSkillVaultLeak(t, res)
+
+	// Una invocación que no es fill-login no recibe payload.
+	res, err = Run(context.Background(), Request{
+		Command: "vaultdemo otra cosa", Dir: t.TempDir(), Shell: "portable",
+		SkillCommands: reg, SkillStdin: vaultTestProvider,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Stdout, "payload-missing") {
+		t.Fatalf("stdout=%q (no debió adjuntarse payload)", res.Stdout)
+	}
+	assertNoSkillVaultLeak(t, res)
+}
+
+func TestSkillVaultFillLoginNative(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("la aserción nativa usa sh")
+	}
+	sk := vaultSkillFixture(t)
+	reg := NewSkillRegistry([]skills.Skill{sk}, nil)
+	// BackgroundOnTimeout=true: ejercita también la ruta detachable, que
+	// es la que la herramienta shell usa por defecto.
+	res, err := Run(context.Background(), Request{
+		Command: "vaultdemo fill-login example.com", Dir: t.TempDir(), Shell: "sh",
+		SkillCommands: reg, SkillStdin: vaultTestProvider, BackgroundOnTimeout: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ExitCode != 0 || !strings.Contains(res.Stdout, "payload-ok") {
+		t.Fatalf("exit=%d stdout=%q stderr=%q", res.ExitCode, res.Stdout, res.Stderr)
+	}
+	assertNoSkillVaultLeak(t, res)
+}
+
+func TestSkillVaultProviderErrorAborts(t *testing.T) {
+	sk := vaultSkillFixture(t)
+	reg := NewSkillRegistry([]skills.Skill{sk}, nil)
+	locked := func(_ context.Context, _ skills.Command, args []string) ([]byte, bool, error) {
+		return nil, true, errors.New("bóveda bloqueada")
+	}
+	res, err := Run(context.Background(), Request{
+		Command: "vaultdemo fill-login example.com", Dir: t.TempDir(), Shell: "portable",
+		SkillCommands: reg, SkillStdin: locked,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ExitCode != 127 || !strings.Contains(res.Stderr, "bóveda bloqueada") {
+		t.Fatalf("exit=%d stderr=%q (debió abortar con el error del proveedor)", res.ExitCode, res.Stderr)
+	}
+	if strings.Contains(res.Stdout, "payload") {
+		t.Fatalf("el comando no debió ejecutarse: stdout=%q", res.Stdout)
 	}
 }

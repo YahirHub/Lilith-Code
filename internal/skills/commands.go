@@ -32,6 +32,12 @@ type Command struct {
 	// CwdSkill ejecuta el comando con cwd en la carpeta de la skill en vez
 	// del cwd de la sesión (frontmatter: `cwd: skill`).
 	CwdSkill bool
+	// Vault marca el comando como consumidor de la bóveda web (frontmatter
+	// `vault: true`): invocado como `<nombre> fill-login <dominio>`, la
+	// herramienta shell adjunta la credencial de ese dominio por la stdin
+	// del proceso (ver shell.Request.SkillStdin). El comando declara así
+	// que sabe recibir el payload; sin la marca no se adjunta nada.
+	Vault bool
 }
 
 // Conflict registra un nombre de comando de skill que NO se indexó porque el
@@ -242,6 +248,15 @@ var commandNameRe = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
 func validCommandName(name string) bool { return commandNameRe.MatchString(name) }
 
+// declTruthy interpreta los booleanos del frontmatter (`vault: true`).
+func declTruthy(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "true", "1", "yes", "on":
+		return true
+	}
+	return false
+}
+
 type commandCandidate struct {
 	cmd  Command
 	rank int // 1 = bin/ o scripts/, 2 = bin/<os>-<arch>/, 3 = frontmatter
@@ -318,7 +333,7 @@ func DiscoverCommands(s Skill, goos, goarch string) (cmds []Command, missing []M
 		}
 	}
 
-	annotate := func(name, description, cwd string) {
+	annotate := func(name, description, cwd string, vault bool) {
 		entry, ok := candidates[name]
 		if !ok {
 			return // sin archivo por convención no hay comando que anotar
@@ -328,6 +343,9 @@ func DiscoverCommands(s Skill, goos, goarch string) (cmds []Command, missing []M
 		}
 		if strings.EqualFold(strings.TrimSpace(cwd), "skill") {
 			entry.cmd.CwdSkill = true
+		}
+		if vault {
+			entry.cmd.Vault = true
 		}
 		candidates[name] = entry
 	}
@@ -487,9 +505,10 @@ type commandDecl struct {
 	OS          string
 	Arch        string
 	Cwd         string
+	Vault       string
 }
 
-func applyCommandDecl(decl commandDecl, s Skill, bases []string, goos, goarch string, put func(Command, int), addMissing func(string, string), annotate func(name, description, cwd string)) {
+func applyCommandDecl(decl commandDecl, s Skill, bases []string, goos, goarch string, put func(Command, int), addMissing func(string, string), annotate func(name, description, cwd string, vault bool)) {
 	name := strings.ToLower(strings.TrimSpace(decl.Name))
 	if !validCommandName(name) {
 		return
@@ -502,6 +521,7 @@ func applyCommandDecl(decl commandDecl, s Skill, bases []string, goos, goarch st
 		Name: name, SkillName: s.Name, SkillDir: s.BaseDir,
 		Description: strings.TrimSpace(decl.Description),
 		CwdSkill:    strings.EqualFold(strings.TrimSpace(decl.Cwd), "skill"),
+		Vault:       declTruthy(decl.Vault),
 	}
 	switch {
 	case strings.TrimSpace(decl.Run) != "":
@@ -567,7 +587,7 @@ func applyCommandDecl(decl commandDecl, s Skill, bases []string, goos, goarch st
 	default:
 		// Declaración de sólo nombre/descripción: anota el candidato de la
 		// convención si existe; sin archivo no hay comando.
-		annotate(name, decl.Description, decl.Cwd)
+		annotate(name, decl.Description, decl.Cwd, declTruthy(decl.Vault))
 	}
 }
 
@@ -654,6 +674,8 @@ func setDeclField(d *commandDecl, line string) {
 		d.Arch = val
 	case "cwd":
 		d.Cwd = val
+	case "vault":
+		d.Vault = val
 	}
 }
 

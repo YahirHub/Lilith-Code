@@ -93,6 +93,7 @@ func init() {
 				BackgroundOnTimeout: true,
 				DisabledPortable:    settings.DisabledPortableTools,
 				SkillCommands:       skillCommands,
+				SkillStdin:          skillVaultStdin(env, settings),
 			})
 			if err != nil {
 				return "", err

@@ -362,3 +362,32 @@ func TestDiscoverCommandsBaseBinWinsOverParent(t *testing.T) {
 		t.Fatalf("a igual nombre manda la carpeta del SKILL.md; target=%q", cmd.Target)
 	}
 }
+
+// TestDiscoverCommandsVaultMark verifica la marca `vault: true` del
+// frontmatter: llega al comando tanto si la declaración trae bin propio
+// como si sólo anota el descubierto por convención, y no aparece sin ella.
+func TestDiscoverCommandsVaultMark(t *testing.T) {
+	fm := "---\nname: vm\ndescription: Con bóveda\ncommands:\n" +
+		"  - name: conbin\n    bin: bin/conbin\n    vault: true\n" +
+		"  - name: solonombre\n    description: \"Anotado\"\n    vault: true\n" +
+		"  - name: sinmarca\n    bin: bin/sinmarca\n---\n# vm\n"
+	sk := writeCommandSkill(t, "vm", fm, map[string]string{
+		"bin/conbin":     "#!/bin/sh\necho conbin\n",
+		"bin/solonombre": "#!/bin/sh\necho solo\n",
+		"bin/sinmarca":   "#!/bin/sh\necho sin\n",
+	})
+	cmds, _ := DiscoverCommands(sk, "linux", "arm64")
+	byName := map[string]Command{}
+	for _, c := range cmds {
+		byName[c.Name] = c
+	}
+	if c, ok := byName["conbin"]; !ok || !c.Vault {
+		t.Fatalf("conbin=%+v ok=%v (debió quedar marcado vault)", c, ok)
+	}
+	if c, ok := byName["solonombre"]; !ok || !c.Vault {
+		t.Fatalf("solonombre=%+v ok=%v (la anotación debió marcar vault)", c, ok)
+	}
+	if c, ok := byName["sinmarca"]; !ok || c.Vault {
+		t.Fatalf("sinmarca=%+v ok=%v (no debió quedar marcado)", c, ok)
+	}
+}

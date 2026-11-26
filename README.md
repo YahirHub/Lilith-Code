@@ -228,6 +228,12 @@ mi-skill/
   ejecuta con la carpeta de la skill como directorio de trabajo en la shell
   portable; por defecto —y siempre en shelles nativas— se usa el directorio
   de la sesión.
+- **Consumo de la bóveda web** (experimental): una declaración con
+  `vault: true` marca el comando como consumidor de la bóveda web. Cuando el
+  agente lo invoca como `<comando> fill-login <dominio>`, Lilith adjunta la
+  credencial de ese dominio (JSON `{"username","password"}`) por la **stdin**
+  del proceso — nunca por argv, entorno, resultados ni logs — y el comando la
+  usa para rellenar el login. Ver «Bóveda web» más abajo.
 - **Entorno**: el comando recibe `LILITH_SKILL_DIR` (carpeta de su skill) y
   `LILITH_SKILL_NAME`.
 - **Sin sombreado**: si el nombre ya resuelve a un builtin de la shell
@@ -250,6 +256,42 @@ mi-skill/
 Ejemplo real: la skill de **browser-ctl** compila su CLI a `bin/browser-ctl`
 (y `bin/browser-ctl.exe` en Windows) y el agente lo invoca como
 `browser-ctl run "goto https://…"` sin conocer ninguna ruta.
+
+### Bóveda web (experimental)
+
+Las credenciales de sitios web (usuario/correo y contraseña por dominio)
+pueden vivir en la **misma bóveda cifrada que las de SSH**: mismo archivo,
+misma contraseña maestra, un solo desbloqueo por sesión. Se activa en
+`/config > Seguridad > Bóveda web` (`webVaultEnabled` en settings.json);
+apagada, todo lo siguiente se comporta como si no existiera.
+
+- **El modelo nunca ve los valores.** No hay ninguna herramienta que le
+  entregue el usuario o la contraseña: no aparecen en argumentos,
+  resultados, snapshots ni logs.
+- **Captura bajo demanda, como la contraseña SSH**: si una operación
+  necesita una credencial que no existe, Lilith le pide los datos **al
+  usuario** con el mismo prompt seguro enmascarado de siempre; el dato
+  entra directo a la bóveda y el modelo sólo se entera de que quedó
+  guardado. Si la bóveda está bloqueada, la operación responde «bóveda
+  bloqueada» y el desbloqueo lo hace el usuario (acción `unlock_vault` de
+  SSH), nunca el modelo.
+- **Navegador integrado**: la herramienta browser gana las acciones
+  `vault_sites` (devuelve sólo los dominios con credencial) y
+  `vault_fill {domain}` (rellena el formulario de login de la pestaña
+  activa; el resultado dice sólo «credenciales aplicadas para <dominio>»).
+  Las salidas del navegador (snapshot, texto, HTML, evaluate, cuerpos de
+  respuesta) tachan automáticamente cualquier valor que la bóveda haya
+  rellenado durante el proceso.
+- **Skills**: un comando marcado `vault: true` puede declarar un
+  subcomando `fill-login <dominio>` y recibir la credencial por stdin, sin
+  que la bóveda cambie en nada al añadir consumidores nuevos. browser-ctl
+  es el primer consumidor: `browser-ctl fill-login youtube.com`.
+
+Límites: una vez rellenado, la propia página puede leer su campo de
+contraseña (es inherente al login web, igual que con cualquier gestor de
+contraseñas); y con `evaluate` arbitrario el modelo podría intentar
+extraer valores del DOM por vías indirectas — la redacción cubre las
+salidas directas, no una exfiltración deliberada carácter a carácter.
 
 Al escribir `/`, los comandos y skills se ordenan por coincidencia real: una
 coincidencia exacta como `/login` aparece antes que resultados difusos. `Tab`

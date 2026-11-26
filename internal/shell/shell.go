@@ -52,6 +52,11 @@ type Request struct {
 	// de la línea y lo reescribe por el argv absoluto del comando, sin
 	// shims ni tocar el PATH. Nil = sin comandos de skill.
 	SkillCommands *skills.Registry
+	// SkillStdin, cuando no es nil, se consulta antes de ejecutar un
+	// comando de skill marcado como consumidor de datos (hoy: la bóveda
+	// web) y puede adjuntar un payload por la stdin del proceso. La
+	// shell no interpreta el contenido; ver SkillStdinFunc.
+	SkillStdin SkillStdinFunc
 }
 
 // Result is the structured outcome of a command.
@@ -141,7 +146,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		for _, name := range req.DisabledPortable {
 			disabled[strings.ToLower(strings.TrimSpace(name))] = true
 		}
-		stdout, stderr, exitCode, skillUses, runErr := runPortable(runCtx, command, dir, disabled, req.SkillCommands)
+		stdout, stderr, exitCode, skillUses, runErr := runPortable(runCtx, command, dir, disabled, req.SkillCommands, req.SkillStdin)
 		elapsed := time.Since(start)
 		res := Result{
 			Command:    command,
@@ -193,8 +198,29 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		}
 	}
 
+	// Payload por stdin para comandos de skill consumidores (bóveda
+	// web): se resuelve ANTES de lanzar la shell —puede implicar un
+	// prompt seguro al usuario— y viaja como la stdin del proceso; el
+	// binario de la skill, hijo de la shell, la hereda. Nunca se anota
+	// en el resultado.
+	var stdinPayload []byte
+	if len(nativeSkillUses) > 0 && req.SkillStdin != nil && req.SkillCommands != nil {
+		if scmd, found := req.SkillCommands.Lookup(nativeSkillUses[0].Name); found && scmd.Vault {
+			payload, handled, perr := req.SkillStdin(runCtx, scmd, skillLineArgs(command))
+			if perr != nil {
+				return Result{
+					Command: command, Shell: spec.Path, ShellKind: spec.Kind,
+					Dir: dir, ExitCode: 127, Stderr: perr.Error(), SkillUses: nativeSkillUses,
+				}, nil
+			}
+			if handled {
+				stdinPayload = payload
+			}
+		}
+	}
+
 	if req.BackgroundOnTimeout {
-		return runNativeDetachable(ctx, req, spec, command, execCommand, nativeSkillUses, dir)
+		return runNativeDetachable(ctx, req, spec, command, execCommand, nativeSkillUses, dir, stdinPayload)
 	}
 
 	executionCommand := commandForShell(execCommand, spec.Kind)
@@ -202,6 +228,9 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	cmd := exec.CommandContext(runCtx, spec.Path, args...)
 	cmd.Dir = dir
 	cmd.Stdin = nil
+	if stdinPayload != nil {
+		cmd.Stdin = bytes.NewReader(stdinPayload)
+	}
 	// Run the shell in its own process group / job so a cancel (from
 	// the TUI, or a timeout) tears down every descendant it spawned. Without
 	// this, exec.CommandContext only kills the immediate shell PID and leaves
@@ -307,12 +336,15 @@ func clip(b []byte) (string, bool) {
 // the process is NOT killed: it is detached (Background result with PID and
 // log paths) and keeps running after Run returns, OpenCode-style. Parent
 // context cancellation remains a hard stop and kills the process group.
-func runNativeDetachable(ctx context.Context, req Request, spec resolvedShell, displayCommand, execCommand string, skillUses []SkillUse, dir string) (Result, error) {
+func runNativeDetachable(ctx context.Context, req Request, spec resolvedShell, displayCommand, execCommand string, skillUses []SkillUse, dir string, stdinPayload []byte) (Result, error) {
 	executionCommand := commandForShell(execCommand, spec.Kind)
 	args := append(append([]string{}, spec.Prefix...), executionCommand)
 	cmd := exec.Command(spec.Path, args...)
 	cmd.Dir = dir
 	cmd.Stdin = nil
+	if stdinPayload != nil {
+		cmd.Stdin = bytes.NewReader(stdinPayload)
+	}
 	configureProcessGroup(cmd)
 
 	outFile, err := os.CreateTemp("", "lilith-shell-out-*.log")

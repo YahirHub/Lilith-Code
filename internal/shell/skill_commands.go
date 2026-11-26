@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -65,7 +66,20 @@ type portableRuntime struct {
 	registry *skills.Registry
 	used     *[]SkillUse
 	depth    int
+	stdinFn  SkillStdinFunc
 }
+
+// SkillStdinFunc es el gancho con el que la capa de herramientas adjunta
+// datos por la stdin de un comando de skill sin que la shell conozca su
+// contenido: hoy lo usa el módulo de bóveda web para entregar la
+// credencial de un dominio cuando un comando marcado `vault: true` se
+// invoca como `<nombre> fill-login <dominio>`. Devuelve (payload, true)
+// si la invocación es de ese tipo y hay datos que adjuntar; (nil, false)
+// si la invocación no es asunto suyo; y error si tocaba adjuntar y algo
+// falló (p. ej. bóveda bloqueada): la ejecución se aborta con ese mensaje
+// y exit 127, sin lanzar el proceso. El payload nunca se anota en el
+// resultado ni en logs.
+type SkillStdinFunc func(ctx context.Context, cmd skills.Command, args []string) (payload []byte, handled bool, err error)
 
 func (rt *portableRuntime) recordUse(name, skill string) {
 	if rt == nil || rt.used == nil {
@@ -89,6 +103,16 @@ func (rt *portableRuntime) handler(ctx context.Context, cmd portablesh.Command) 
 // LILITH_SKILL_DIR/LILITH_SKILL_NAME en su entorno.
 func runSkillCommandPortable(ctx context.Context, hc portableHandlerContext, scmd skills.Command, args []string, rt *portableRuntime) error {
 	rt.recordUse(scmd.Name, scmd.SkillName)
+	if rt != nil && rt.stdinFn != nil && scmd.Vault {
+		payload, handled, perr := rt.stdinFn(ctx, scmd, args)
+		if perr != nil {
+			fmt.Fprintf(hc.Stderr, "%s: %v\n", scmd.Name, perr)
+			return portablesh.ExitStatus(127)
+		}
+		if handled {
+			hc.Stdin = bytes.NewReader(payload)
+		}
+	}
 	env := skillEnv(hc.Env, scmd)
 	dir := hc.Dir
 	if scmd.CwdSkill {
@@ -167,7 +191,7 @@ func runSkillScriptPortable(ctx context.Context, hc portableHandlerContext, scmd
 		script.WriteString("set -- " + strings.Join(quoted, " ") + "\n")
 	}
 	script.Write(data)
-	child := &portableRuntime{disabled: rt.disabledMap(), registry: rt.registryOf(), used: rt.usedPtr(), depth: rt.depthOf() + 1}
+	child := &portableRuntime{disabled: rt.disabledMap(), registry: rt.registryOf(), used: rt.usedPtr(), depth: rt.depthOf() + 1, stdinFn: rt.stdinFnOf()}
 	runner, err := portablesh.New(portablesh.Config{
 		Name:    scmd.Name,
 		Dir:     dir,
@@ -218,6 +242,39 @@ func (rt *portableRuntime) depthOf() int {
 		return 0
 	}
 	return rt.depth
+}
+
+func (rt *portableRuntime) stdinFnOf() SkillStdinFunc {
+	if rt == nil {
+		return nil
+	}
+	return rt.stdinFn
+}
+
+// skillLineArgs tokeniza los argumentos que siguen al primer token de una
+// línea de shell nativa (con la misma tokenización simple de
+// splitFirstToken), para que el SkillStdinFunc decida si la invocación es
+// suya (p. ej. `fill-login <dominio>` y nada más). Los operadores llegan
+// como tokens propios y el proveedor rechaza cualquier patrón no exacto.
+func skillLineArgs(command string) []string {
+	_, rest, ok := splitFirstToken(command)
+	if !ok {
+		return nil
+	}
+	var args []string
+	for len(args) < 16 {
+		rest = strings.TrimLeft(rest, " \t")
+		if rest == "" {
+			break
+		}
+		tok, r, ok := splitFirstToken(rest)
+		if !ok || tok == "" {
+			break
+		}
+		args = append(args, tok)
+		rest = r
+	}
+	return args
 }
 
 // skillEnv devuelve el entorno del comando con LILITH_SKILL_DIR y
