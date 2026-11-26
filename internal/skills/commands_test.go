@@ -235,63 +235,130 @@ func TestParseCommandDecls(t *testing.T) {
 	}
 }
 
-func TestEnsureShimsGeneratesAndCleans(t *testing.T) {
-	sk := writeCommandSkill(t, "shimskill", "", map[string]string{"bin/saluda": "#!/bin/sh\necho hola\n"})
+func TestCleanupLegacyShims(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "shims")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"browser-ctl.cmd", "browser-ctl", "no-tocar.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	manifest := `{"hash":"abc","files":["browser-ctl.cmd","browser-ctl"]}`
+	if err := os.WriteFile(filepath.Join(dir, ".lilith-shims.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	CleanupLegacyShims(dir)
+	for _, name := range []string{"browser-ctl.cmd", "browser-ctl", ".lilith-shims.json"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Fatalf("%s debió eliminarse", name)
+		}
+	}
+	// Lo que no estaba en el manifiesto se respeta, y el directorio queda.
+	if _, err := os.Stat(filepath.Join(dir, "no-tocar.txt")); err != nil {
+		t.Fatalf("no-tocar.txt debió sobrevivir: %v", err)
+	}
+	// Sin manifiesto no se toca nada (directorio posiblemente del usuario).
+	dir2 := filepath.Join(t.TempDir(), "shims")
+	if err := os.MkdirAll(dir2, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir2, "ajeno"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	CleanupLegacyShims(dir2)
+	if _, err := os.Stat(filepath.Join(dir2, "ajeno")); err != nil {
+		t.Fatalf("sin manifiesto no debió tocarse nada: %v", err)
+	}
+	// Con sólo archivos del manifiesto, el directorio también desaparece.
+	dir3 := filepath.Join(t.TempDir(), "shims")
+	if err := os.MkdirAll(dir3, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir3, "viejo"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir3, ".lilith-shims.json"), []byte(`{"hash":"h","files":["viejo"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	CleanupLegacyShims(dir3)
+	if _, err := os.Stat(dir3); !os.IsNotExist(err) {
+		t.Fatal("el directorio vacío debió eliminarse")
+	}
+}
+
+// writeNestedSkill crea el layout de repositorio del usuario:
+// <raíz>/<carpeta>/skill/SKILL.md con archivos extra repartidos entre la
+// carpeta skill/ y la raíz (p. ej. bin/ en la raíz). Devuelve la Skill con
+// BaseDir apuntando a la carpeta skill/.
+func writeNestedSkill(t *testing.T, folder, name string, inSkill, inRoot map[string]string) Skill {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), folder)
+	skillDir := filepath.Join(root, "skill")
+	write := func(base string, files map[string]string) {
+		for rel, content := range files {
+			full := filepath.Join(base, rel)
+			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte(content), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	write(skillDir, inSkill)
+	write(root, inRoot)
+	md := "---\nname: " + name + "\ndescription: Skill anidada " + name + "\n---\n# " + name + "\n"
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(md), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return Skill{Name: name, Description: "Skill anidada", FilePath: filepath.Join(skillDir, "SKILL.md"), BaseDir: skillDir, Source: "user"}
+}
+
+func TestDiscoverCommandsBinInParentOfSkillDir(t *testing.T) {
+	// El caso real del usuario: SKILL.md y scripts/ dentro de skill/,
+	// el compilado en el bin/ de la carpeta padre. En Windows manda el
+	// .exe aunque también exista el binario sin extensión.
+	sk := writeNestedSkill(t, "browser-ctl-skill", "browser-ctl",
+		map[string]string{"scripts/browserctl.ps1": "param()"},
+		map[string]string{"bin/browser-ctl": "binario unix", "bin/browser-ctl.exe": "MZ"},
+	)
 	reg := BuildCommandRegistry([]Skill{sk}, CommandBuildOptions{
-		GOOS: "linux", GOARCH: "arm64",
+		GOOS: "windows", GOARCH: "amd64",
 		LookPath: func(string) (string, bool) { return "", false },
 	})
-	dir := filepath.Join(t.TempDir(), "shims")
-	if err := EnsureShims(dir, reg); err != nil {
-		t.Fatal(err)
-	}
-	shimPath := filepath.Join(dir, "saluda")
-	data, err := os.ReadFile(shimPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := string(data)
-	if !strings.Contains(text, "LILITH_SKILL_DIR") || !strings.Contains(text, sk.BaseDir) || !strings.Contains(text, "exec") {
-		t.Fatalf("shim inesperado:\n%s", text)
-	}
-	if info, _ := os.Stat(shimPath); info == nil || info.Mode().Perm()&0o111 == 0 {
-		t.Fatal("el shim debe ser ejecutable")
-	}
-	// Segunda pasada sin cambios: no debe fallar ni alterar el manifiesto.
-	if err := EnsureShims(dir, reg); err != nil {
-		t.Fatal(err)
-	}
-	// Registro vacío: el shim anterior se retira.
-	empty := BuildCommandRegistry(nil, CommandBuildOptions{GOOS: "linux", GOARCH: "arm64"})
-	if err := EnsureShims(dir, empty); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(shimPath); !os.IsNotExist(err) {
-		t.Fatal("el shim debió eliminarse al vaciarse el registro")
-	}
-}
-
-func TestDesiredShimsWindowsIncludesCmd(t *testing.T) {
-	reg := &Registry{Commands: map[string]Command{
-		"toolx": {Name: "toolx", SkillName: "demo", SkillDir: `C:\Users\x\.li\skills\demo`, Target: `C:\Users\x\.li\skills\demo\bin\toolx.exe`},
-	}, Names: []string{"toolx"}}
-	desired := desiredShims(reg, "windows")
-	cmdContent, ok := desired["toolx.cmd"]
+	cmd, ok := reg.Lookup("browser-ctl")
 	if !ok {
-		t.Fatalf("desired=%v", keysOf(desired))
+		t.Fatalf("browser-ctl debió indexarse desde el bin/ padre; nombres=%v missing=%v", reg.Names, reg.Missing)
 	}
-	if !strings.Contains(cmdContent, "toolx.exe") || !strings.Contains(cmdContent, "%*") || !strings.Contains(cmdContent, "LILITH_SKILL_DIR") {
-		t.Fatalf("cmd shim inesperado:\n%s", cmdContent)
+	wantTarget := filepath.Join(filepath.Dir(sk.BaseDir), "bin", "browser-ctl.exe")
+	if cmd.Target != wantTarget {
+		t.Fatalf("target=%q, esperado %q (el .exe)", cmd.Target, wantTarget)
 	}
-	if _, ok := desired["toolx"]; !ok {
-		t.Fatal("en Windows también debe existir el shim sh para Git Bash")
+	if cmd.SkillDir != filepath.Dir(sk.BaseDir) {
+		t.Fatalf("skillDir=%q, esperado la carpeta padre %q", cmd.SkillDir, filepath.Dir(sk.BaseDir))
+	}
+	// El script de scripts/ se sigue indexando desde la base del SKILL.md.
+	if _, ok := reg.Lookup("browserctl"); !ok {
+		t.Fatalf("browserctl (scripts/) debió indexarse; nombres=%v", reg.Names)
 	}
 }
 
-func keysOf(m map[string]string) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
+func TestDiscoverCommandsBaseBinWinsOverParent(t *testing.T) {
+	sk := writeNestedSkill(t, "doble", "doble",
+		map[string]string{"bin/toolx.exe": "de la base"},
+		map[string]string{"bin/toolx.exe": "del padre"},
+	)
+	reg := BuildCommandRegistry([]Skill{sk}, CommandBuildOptions{
+		GOOS: "windows", GOARCH: "amd64",
+		LookPath: func(string) (string, bool) { return "", false },
+	})
+	cmd, ok := reg.Lookup("toolx")
+	if !ok {
+		t.Fatalf("toolx debió indexarse; nombres=%v", reg.Names)
 	}
-	return out
+	if cmd.Target != filepath.Join(sk.BaseDir, "bin", "toolx.exe") {
+		t.Fatalf("a igual nombre manda la carpeta del SKILL.md; target=%q", cmd.Target)
+	}
 }

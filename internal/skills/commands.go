@@ -103,6 +103,24 @@ func (r *Registry) ForSkill(skillName string) []Command {
 	return out
 }
 
+// DisabledCommandSkill devuelve la skill deshabilitada que aportaría el
+// comando indicado, si consta: permite dar un error explícito al invocarlo
+// en vez de un "command not found" genérico.
+func (r *Registry) DisabledCommandSkill(name string) (string, bool) {
+	if r == nil {
+		return "", false
+	}
+	name = strings.ToLower(strings.TrimSpace(name))
+	for skill, names := range r.DisabledBySkill {
+		for _, n := range names {
+			if n == name {
+				return skill, true
+			}
+		}
+	}
+	return "", false
+}
+
 // ConflictsForSkill devuelve los conflictos registrados de una skill.
 func (r *Registry) ConflictsForSkill(skillName string) []Conflict {
 	if r == nil {
@@ -268,37 +286,14 @@ func DiscoverCommands(s Skill, goos, goarch string) (cmds []Command, missing []M
 	}
 
 	// --- Convención: bin/ (con variantes bin/<os>-<arch>/) ---
-	binDir := filepath.Join(base, "bin")
-	if entries, err := os.ReadDir(binDir); err == nil {
-		currentVariant := goos + "-" + goarch
-		for _, e := range entries {
-			if !e.IsDir() {
-				continue
-			}
-			dirName := e.Name()
-			if dirName == currentVariant {
-				scanBinDir(filepath.Join(binDir, dirName), s, goos, 2, put)
-			} else if platformDirRe.MatchString(dirName) {
-				for _, f := range dirFiles(filepath.Join(binDir, dirName)) {
-					if name, other := binFileCommandName(f, goos); other {
-						addMissing(name, "la skill "+s.Name+" sólo trae el comando para "+dirName)
-					}
-				}
-			}
-		}
-		for _, f := range dirFiles(binDir) {
-			name, other := binFileCommandName(f, goos)
-			if other {
-				addMissing(name, "la skill "+s.Name+" no trae binario de este comando para "+goos+"/"+goarch)
-				continue
-			}
-			if name == "" {
-				continue
-			}
-			target := filepath.Join(binDir, f)
-			ensureExecutable(target, goos)
-			put(Command{Name: name, SkillName: s.Name, SkillDir: base, Target: target}, 1)
-		}
+	// Se busca en la carpeta del SKILL.md y, si esa carpeta se llama
+	// literalmente "skill" (layout de repositorio: <raíz>/skill/SKILL.md
+	// con el compilado en <raíz>/bin/, como ThowiLabs/browser-ctl),
+	// también en la carpeta padre. A igual nombre y rango manda la
+	// carpeta del SKILL.md, que se escanea primero.
+	bases := commandBaseDirs(s)
+	for _, cmdBase := range bases {
+		scanBinConvention(filepath.Join(cmdBase, "bin"), cmdBase, s, goos, goarch, put, addMissing)
 	}
 
 	// --- Convención: scripts/ por extensión ---
@@ -340,7 +335,7 @@ func DiscoverCommands(s Skill, goos, goarch string) (cmds []Command, missing []M
 	// --- Frontmatter: commands: (manda sobre la convención) ---
 	if data, err := os.ReadFile(s.FilePath); err == nil {
 		for _, decl := range parseCommandDecls(string(data)) {
-			applyCommandDecl(decl, s, goos, goarch, put, addMissing, annotate)
+			applyCommandDecl(decl, s, bases, goos, goarch, put, addMissing, annotate)
 		}
 	}
 
@@ -373,7 +368,7 @@ func dirFiles(dir string) []string {
 	return out
 }
 
-func scanBinDir(dir string, s Skill, goos string, rank int, put func(Command, int)) {
+func scanBinDir(dir string, s Skill, skillDir, goos string, rank int, put func(Command, int)) {
 	for _, f := range dirFiles(dir) {
 		name, other := binFileCommandName(f, goos)
 		if other || name == "" {
@@ -381,7 +376,64 @@ func scanBinDir(dir string, s Skill, goos string, rank int, put func(Command, in
 		}
 		target := filepath.Join(dir, f)
 		ensureExecutable(target, goos)
-		put(Command{Name: name, SkillName: s.Name, SkillDir: s.BaseDir, Target: target}, rank)
+		put(Command{Name: name, SkillName: s.Name, SkillDir: skillDir, Target: target}, rank)
+	}
+}
+
+// commandBaseDirs devuelve las carpetas donde se busca el bin/ de una
+// skill: la que contiene su SKILL.md y, cuando esa carpeta se llama
+// literalmente "skill", también su carpeta padre (layout de repositorio:
+// <raíz>/skill/SKILL.md + <raíz>/bin/<binario>).
+func commandBaseDirs(s Skill) []string {
+	base := strings.TrimSpace(s.BaseDir)
+	if base == "" {
+		return nil
+	}
+	dirs := []string{base}
+	if strings.EqualFold(filepath.Base(base), "skill") {
+		if parent := filepath.Dir(base); parent != "" && parent != base {
+			dirs = append(dirs, parent)
+		}
+	}
+	return dirs
+}
+
+// scanBinConvention indexa los ejecutables de un directorio bin/ (con sus
+// variantes bin/<os>-<arch>/). skillDir es la carpeta a la que se atribuye
+// el comando: la que aporta el bin/ (la del SKILL.md o su padre).
+func scanBinConvention(binDir, skillDir string, s Skill, goos, goarch string, put func(Command, int), addMissing func(string, string)) {
+	entries, err := os.ReadDir(binDir)
+	if err != nil {
+		return
+	}
+	currentVariant := goos + "-" + goarch
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		dirName := e.Name()
+		if dirName == currentVariant {
+			scanBinDir(filepath.Join(binDir, dirName), s, skillDir, goos, 2, put)
+		} else if platformDirRe.MatchString(dirName) {
+			for _, f := range dirFiles(filepath.Join(binDir, dirName)) {
+				if name, other := binFileCommandName(f, goos); other {
+					addMissing(name, "la skill "+s.Name+" sólo trae el comando para "+dirName)
+				}
+			}
+		}
+	}
+	for _, f := range dirFiles(binDir) {
+		name, other := binFileCommandName(f, goos)
+		if other {
+			addMissing(name, "la skill "+s.Name+" no trae binario de este comando para "+goos+"/"+goarch)
+			continue
+		}
+		if name == "" {
+			continue
+		}
+		target := filepath.Join(binDir, f)
+		ensureExecutable(target, goos)
+		put(Command{Name: name, SkillName: s.Name, SkillDir: skillDir, Target: target}, 1)
 	}
 }
 
@@ -437,7 +489,7 @@ type commandDecl struct {
 	Cwd         string
 }
 
-func applyCommandDecl(decl commandDecl, s Skill, goos, goarch string, put func(Command, int), addMissing func(string, string), annotate func(name, description, cwd string)) {
+func applyCommandDecl(decl commandDecl, s Skill, bases []string, goos, goarch string, put func(Command, int), addMissing func(string, string), annotate func(name, description, cwd string)) {
 	name := strings.ToLower(strings.TrimSpace(decl.Name))
 	if !validCommandName(name) {
 		return
@@ -459,22 +511,42 @@ func applyCommandDecl(decl commandDecl, s Skill, goos, goarch string, put func(C
 		}
 		for i, tok := range argv {
 			if strings.ContainsAny(tok, `/\`) && !filepath.IsAbs(tok) {
-				abs := filepath.Join(s.BaseDir, tok)
-				if !pathInside(s.BaseDir, abs) {
-					return // la declaración no puede salir de la carpeta de la skill
+				resolved := ""
+				for _, b := range bases {
+					cand := filepath.Join(b, tok)
+					if !pathInside(b, cand) {
+						continue // la declaración no puede salir de la carpeta de la skill
+					}
+					if _, err := os.Stat(cand); err == nil {
+						resolved = cand
+						break
+					}
+					if resolved == "" {
+						resolved = cand
+					}
 				}
-				argv[i] = abs
+				if resolved == "" {
+					return
+				}
+				argv[i] = resolved
 			}
 		}
 		base.Run = argv
 		put(base, 3)
 	case strings.TrimSpace(decl.Bin) != "":
-		abs := filepath.Join(s.BaseDir, decl.Bin)
-		if !pathInside(s.BaseDir, abs) {
-			return
+		abs := ""
+		for _, b := range bases {
+			cand := filepath.Join(b, decl.Bin)
+			if !pathInside(b, cand) {
+				continue
+			}
+			if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+				abs = cand
+				base.SkillDir = b
+				break
+			}
 		}
-		info, err := os.Stat(abs)
-		if err != nil || info.IsDir() {
+		if abs == "" {
 			return
 		}
 		base.Target = abs
