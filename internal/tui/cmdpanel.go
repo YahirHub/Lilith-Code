@@ -25,6 +25,7 @@ type CommandPanel struct {
 	Command       string // streamed from the tool call arguments
 	Shell         string // requested shell: auto/bash/sh/powershell/cmd
 	ResolvedShell string // shell kind actually used, parsed from tool output
+	SkillUses     string // skill commands used, parsed from the shell: line (provenance)
 	Timeout       int    // seconds, if the model set it
 	Done          bool
 	Failed        bool
@@ -67,6 +68,7 @@ func (p *CommandPanel) Update(rawArgs string) {
 var (
 	exitCodeRe      = regexp.MustCompile(`(?m)^exit_code:\s*(-?\d+)`)
 	resolvedShellRe = regexp.MustCompile(`(?m)^shell:\s*([A-Za-z0-9_-]+)`)
+	skillUsesRe     = regexp.MustCompile(`(?m)^shell:.*·\s*skill:\s*(.+)$`)
 )
 
 // Finish closes the panel with the shell's real output.
@@ -78,6 +80,9 @@ func (p *CommandPanel) Finish(result string) {
 	trim := strings.TrimSpace(result)
 	if m := resolvedShellRe.FindStringSubmatch(result); len(m) == 2 {
 		p.ResolvedShell = strings.TrimSpace(m[1])
+	}
+	if m := skillUsesRe.FindStringSubmatch(result); len(m) == 2 {
+		p.SkillUses = strings.TrimSpace(m[1])
 	}
 	if strings.HasPrefix(trim, "error:") {
 		p.Failed = true
@@ -220,6 +225,9 @@ func (p *CommandPanel) View(s Styles, width int, selected bool) string {
 		timing += "  " + s.Muted.Render("shell: "+shellLabel)
 	} else if requested := strings.TrimSpace(p.Shell); requested != "" && requested != "auto" {
 		timing += "  " + s.Muted.Render("shell: "+requested)
+	}
+	if uses := strings.TrimSpace(p.SkillUses); uses != "" {
+		timing += "  " + s.Muted.Render("skill: "+uses)
 	}
 	if selected {
 		hint := "(ctrl+o expand)"

@@ -176,6 +176,70 @@ También puedes invocar una directamente:
 /skill:ponytail-development revisar este proyecto
 ```
 
+### Comandos de skill: el estándar `bin/`
+
+Una skill puede aportar comandos invocables por nombre desde la herramienta
+shell, sin rutas: el ejecutable vive dentro de la propia skill, junto a su
+`SKILL.md`.
+
+```text
+mi-skill/
+  SKILL.md
+  bin/
+    mi-comando              (Unix)
+    mi-comando.exe          (Windows)
+    linux-arm64/
+      mi-comando            (variante con prioridad para esa plataforma)
+  scripts/
+    ayudante.py
+```
+
+- **Convención `bin/`**: cada ejecutable en `bin/` se expone por su nombre sin
+  extensión (en Windows, `nombre.exe` → `nombre`). Las variantes
+  `bin/<os>-<arch>/` tienen prioridad para la plataforma actual. Los nombres
+  usan minúsculas y guiones: `[a-z0-9]+(-[a-z0-9]+)*`.
+- **`scripts/` por extensión**: `.py` se ejecuta con el Python disponible,
+  `.sh` con la shell portable de Lilith y `.ps1` con PowerShell (sólo
+  Windows). Si el intérprete no existe, la invocación falla con un error
+  explícito; el indexado nunca falla por eso.
+- **Frontmatter `commands:`** (opcional): para nombres, descripciones o rutas
+  que la convención no cubre. Se declara en el `SKILL.md` de la propia skill:
+
+  ```yaml
+  commands:
+    - name: browser-ctl
+      bin: bin/browser-ctl
+      description: Controla el navegador del usuario
+    - name: browser-ctl-win
+      bin: bin/browser-ctl.exe
+      os: windows
+    - name: ayudante
+      run: "python3 scripts/ayudante.py"
+      cwd: skill
+  ```
+
+  `bin:` y las rutas dentro de `run:` deben quedar dentro de la carpeta de la
+  skill. `cwd: skill` ejecuta con la carpeta de la skill como directorio de
+  trabajo; por defecto se usa el directorio de la sesión.
+- **Entorno**: el comando recibe `LILITH_SKILL_DIR` (carpeta de su skill) y
+  `LILITH_SKILL_NAME`.
+- **Sin sombreado**: si el nombre ya resuelve a un builtin de la shell
+  portable, a la caja de herramientas Go o a un ejecutable real en PATH, gana
+  el sistema y el comando de skill no se registra; el conflicto queda visible
+  en `/config > Skills`, en la tarjeta de la skill. Entre dos skills con el
+  mismo nombre gana la primera descubierta. Una skill deshabilitada no aporta
+  comandos.
+- **Procedencia**: cuando un comando de skill se ejecuta, el resultado de la
+  herramienta shell lo indica (`skill: <nombre>` en la línea de la shell y la
+  línea `skill_commands:`), y el panel del comando lo muestra junto al tiempo.
+- En shelles nativas (PowerShell, CMD, bash del sistema) los comandos llegan
+  mediante shims generados en `~/.li/shims/`, antepuestos al PATH de los
+  procesos que lanza la herramienta shell.
+
+Ejemplo real: la skill de **browser-ctl** compila su CLI a `bin/browser-ctl`
+(y `bin/browser-ctl.exe` en Windows) y el agente lo invoca como
+`browser-ctl run "goto https://…"` sin conocer ninguna ruta.
+
 Al escribir `/`, los comandos y skills se ordenan por coincidencia real: una
 coincidencia exacta como `/login` aparece antes que resultados difusos. `Tab`
 completa el nombre y agrega automáticamente un espacio para continuar escribiendo.

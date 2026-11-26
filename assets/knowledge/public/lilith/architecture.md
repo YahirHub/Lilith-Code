@@ -3,7 +3,7 @@
 ## Capas distintas
 
 - `modules/**`: capacidades estáticas del producto y comandos slash. Se registran con `internal/moduleapi`; no importan `internal/tui`.
-- `assets/skills/**`: Agent Skills. Describen workflows reutilizables, pueden tener referencias/scripts/assets y se cargan progresivamente.
+- `assets/skills/**`: Agent Skills. Describen workflows reutilizables, pueden tener referencias/scripts/assets y se cargan progresivamente. Una skill puede además aportar comandos invocables por nombre (ejecutables en su `bin/`, scripts en `scripts/` o declaraciones `commands:` en el frontmatter de su SKILL.md), que la herramienta shell resuelve tras los builtins, la caja Go y el PATH real; en shelles nativas llegan por shims generados en `~/.li/shims/`.
 - `assets/agents/**`: definiciones de subagentes Claude-compatible que trabajan en contextos aislados.
 - `internal/tools/**`: contratos de tool calling y selección lazy. Las tools reciben un `tools.Env` acotado.
 - `assets/knowledge/**`: hechos/referencias consultables de sólo lectura. Knowledge no activa un workflow y no sustituye Skills.

@@ -76,8 +76,8 @@ func TestDiscoverCommandsWindowsExeAndMissing(t *testing.T) {
 
 func TestDiscoverCommandsPlatformVariantWins(t *testing.T) {
 	sk := writeCommandSkill(t, "vari", "", map[string]string{
-		"bin/toolx":             "#!/bin/sh\necho generico\n",
-		"bin/linux-arm64/toolx": "#!/bin/sh\necho variante\n",
+		"bin/toolx":                   "#!/bin/sh\necho generico\n",
+		"bin/linux-arm64/toolx":       "#!/bin/sh\necho variante\n",
 		"bin/windows-amd64/toolx.exe": "MZ",
 	})
 	cmds, _ := DiscoverCommands(sk, "linux", "arm64")
@@ -96,9 +96,9 @@ func TestDiscoverCommandsFrontmatter(t *testing.T) {
 		"  - name: ayudante\n    run: \"python3 scripts/ayudante.py --modo rapido\"\n" +
 		"  - name: solomac\n    bin: bin/solomac\n    os: darwin\n---\n# fm\n"
 	sk := writeCommandSkill(t, "fm", fm, map[string]string{
-		"bin/browser-ctl.exe":   "MZ",
-		"bin/browser-ctl":       "#!/bin/sh\necho unix\n",
-		"scripts/ayudante.py":   "print('hola')\n",
+		"bin/browser-ctl.exe": "MZ",
+		"bin/browser-ctl":     "#!/bin/sh\necho unix\n",
+		"scripts/ayudante.py": "print('hola')\n",
 	})
 	cmds, missing := DiscoverCommands(sk, "linux", "arm64")
 	byName := map[string]Command{}

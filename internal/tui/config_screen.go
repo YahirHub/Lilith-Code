@@ -44,6 +44,7 @@ type ConfigScreen struct {
 	message         string
 	danger          string
 	loaded          []skills.Skill
+	skillCommands   *skills.Registry
 	search          *searchConfigState
 	sshSecurityOpen bool
 	viewportOffset  int
@@ -52,7 +53,7 @@ type ConfigScreen struct {
 func NewConfigScreen(ctx *AppContext) *ConfigScreen {
 	s, _ := config.Load(ctx.ConfigDir)
 	loaded := skills.Load(skills.DefaultLoadOptions(ctx.ConfigDir, currentProject()))
-	return &ConfigScreen{
+	cs := &ConfigScreen{
 		ctx:      ctx,
 		settings: s,
 		loaded:   loaded,
@@ -60,6 +61,21 @@ func NewConfigScreen(ctx *AppContext) *ConfigScreen {
 		focus:    configSectionNavFocus,
 		search:   newSearchConfigState(ctx),
 	}
+	cs.refreshSkillCommands()
+	return cs
+}
+
+// refreshSkillCommands reconstruye el registro de comandos de skill para
+// las tarjetas de esta pantalla: sólo cuentan las skills habilitadas y los
+// nombres que el sistema no reclama antes.
+func (c *ConfigScreen) refreshSkillCommands() {
+	if !c.settings.SkillsEnabled {
+		c.skillCommands = nil
+		return
+	}
+	c.skillCommands = shell.NewSkillRegistry(c.loaded, func(name string) bool {
+		return !config.IsSkillEnabled(c.settings, name)
+	})
 }
 
 func (c *ConfigScreen) Init() uikit.Cmd { return nil }
@@ -305,6 +321,7 @@ func (c *ConfigScreen) toggleSkills() (uikit.Model, uikit.Cmd) {
 		state = "activadas"
 		c.loaded = skills.Load(skills.DefaultLoadOptions(c.ctx.ConfigDir, currentProject()))
 	}
+	c.refreshSkillCommands()
 	c.message = fmt.Sprintf("Skills %s. %d disponibles.", state, len(c.loaded))
 	return c, nil
 }
@@ -337,6 +354,7 @@ func (c *ConfigScreen) toggleSkill(name string) (uikit.Model, uikit.Cmd) {
 		return c, nil
 	}
 	c.danger = ""
+	c.refreshSkillCommands()
 	state := "desactivada"
 	if enabled {
 		state = "activada"
@@ -720,6 +738,21 @@ func (c *ConfigScreen) skillToggleFocusCard(width int, sk skills.Skill) settings
 	lines := []string{
 		title + strings.Repeat(" ", gap) + status,
 		s.Muted.Render(settingsWrapPlain(description, inner)),
+	}
+	if c.skillCommands != nil {
+		if cmds := c.skillCommands.ForSkill(sk.Name); len(cmds) > 0 {
+			names := make([]string, 0, len(cmds))
+			for _, cmd := range cmds {
+				names = append(names, cmd.Name)
+			}
+			lines = append(lines, s.Muted.Render(settingsWrapPlain("comandos: "+strings.Join(names, ", "), inner)))
+		}
+		if off := c.skillCommands.DisabledBySkill[sk.Name]; len(off) > 0 {
+			lines = append(lines, s.Muted.Render(settingsWrapPlain("comandos (skill OFF): "+strings.Join(off, ", "), inner)))
+		}
+		for _, conflict := range c.skillCommands.ConflictsForSkill(sk.Name) {
+			lines = append(lines, s.Muted.Render(settingsWrapPlain("conflicto: "+conflict.Name+" lo gana "+conflict.Winner, inner)))
+		}
 	}
 	style := tuistyle.NewStyle().Width(inner).Padding(0, 1).Border(tuistyle.RoundedBorder()).BorderForeground(s.Theme.Border)
 	if c.focus == id {
